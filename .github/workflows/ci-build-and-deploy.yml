@@ -85,7 +85,19 @@ jobs:
 
       - name: Run Android unit tests & build APK
         working-directory: mobile-android
-        run: gradle --no-daemon testDebugUnitTest assembleDebug --stacktrace
+        run: |
+          set -o pipefail
+          if ! gradle --no-daemon testDebugUnitTest assembleDebug --stacktrace 2>&1 | tee gradle-build.log; then
+            {
+              echo "### Android Build Failure Log"
+              echo '```text'
+              grep -n -E "FAILURE:|What went wrong:|e: file:|> |Caused by:|Execution failed" gradle-build.log | head -n 40 || true
+              echo "--- LAST 80 LINES ---"
+              tail -n 80 gradle-build.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
 
       - name: Upload installable Android APK artifact
         uses: actions/upload-artifact@v4
@@ -116,10 +128,10 @@ jobs:
         working-directory: desktop-client
         shell: pwsh
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
-          python -m unittest discover -s tests -v
-          .\build_windows_installer.ps1
+          python -m pip install --upgrade pip; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install -r requirements.txt; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -v; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\build_windows_installer.ps1; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload Windows Laptop EXE artifact
         uses: actions/upload-artifact@v4

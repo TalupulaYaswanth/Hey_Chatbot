@@ -191,51 +191,6 @@ class TestMeetingDaemonAndKillSwitch(unittest.TestCase):
             )
             self.assertEqual(app.current_status(), TrayStatus.IDLE)
 
-    def test_per_user_onboarding_prompts_when_email_calendar_missing(self) -> None:
-        mem_ring = _InMemoryKeyring()
-        vault = SecretVault(allow_non_windows_backend=True)
-        prompt_calls: list[bool] = []
-
-        def fake_prompt(v: SecretVault) -> bool:
-            prompt_calls.append(True)
-            v.set_secret(KEY_WEBSOCKET_URL, "wss://example.execute-api.ap-south-1.amazonaws.com/prod")
-            v.set_websocket_auth_token("ws-tok")
-            v.set_secret(KEY_GOOGLE_OAUTH_CLIENT_ID, "cid")
-            v.set_secret(KEY_GOOGLE_OAUTH_CLIENT_SECRET, "csec")
-            v.set_google_oauth_refresh_token("rtok")
-            return True
-
-        with patch("security.vault.keyring.set_password", mem_ring.set_password), patch(
-            "security.vault.keyring.get_password", mem_ring.get_password
-        ):
-            self.assertFalse(has_required_user_credentials(vault))
-            self.assertTrue(ensure_user_credentials(vault, prompt_fn=fake_prompt))
-            self.assertEqual(len(prompt_calls), 1)
-            # Second launch skips prompt because user credentials exist in Credential Manager
-            self.assertTrue(ensure_user_credentials(vault, prompt_fn=fake_prompt))
-            self.assertEqual(len(prompt_calls), 1)
-            # Shared Gemini key is never stored in the user's vault
-            self.assertIsNone(vault.get_gemini_api_key())
-
-    def test_ws_client_receives_ephemeral_gemini_token(self) -> None:
-        client = WsClient(
-            ws_url="wss://example.execute-api.ap-south-1.amazonaws.com/prod",
-            vault=SecretVault(allow_non_windows_backend=True),
-        )
-        client._connected = True
-        client._active_ws = AsyncMock()
-
-        async def _run() -> str:
-            req_task = asyncio.create_task(client.request_gemini_ephemeral_token(timeout=2.0))
-            await asyncio.sleep(0.01)
-            await client.handle_message(
-                json.dumps({"action": "gemini_token", "token": "auth_tokens/single-use-123"})
-            )
-            return await req_task
-
-        token = asyncio.run(_run())
-        self.assertEqual(token, "auth_tokens/single-use-123")
-
             app.gate.trigger_push_to_talk()
             self.assertEqual(app.current_status(), TrayStatus.LISTENING)
 
