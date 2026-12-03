@@ -22,8 +22,8 @@ env:
   AWS_REGION: ap-south-1
 
 jobs:
-  test-and-validate:
-    name: Test Cloud Backend, Desktop Client & SAM
+  test-cloud-backend:
+    name: Test Cloud Backend & Validate SAM
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -55,26 +55,6 @@ jobs:
           pip install -r cloud-backend/src/auth_handler/requirements.txt
           python -m unittest discover -s cloud-backend/tests -v
 
-      - name: Test desktop-client core modules
-        run: |
-          pip install \
-            "google-genai>=1.0.0" \
-            "numpy>=1.26.0" \
-            "mss>=9.0.1" \
-            "Pillow>=10.3.0" \
-            "google-auth>=2.29.0" \
-            "google-auth-oauthlib>=1.2.0" \
-            "google-api-python-client>=2.125.0" \
-            "websockets>=12.0" \
-            "keyring>=25.0.0" \
-            "APScheduler>=3.10.4" \
-            "boto3>=1.34.0" \
-            "pystray>=0.19.5" \
-            "sounddevice>=0.4.6" \
-            "openwakeword>=0.6.0" \
-            "onnxruntime>=1.17.0"
-          python -m unittest discover -s desktop-client/tests -v
-
       - name: Validate AWS SAM template
         uses: aws-actions/setup-sam@v2
         with:
@@ -83,7 +63,7 @@ jobs:
 
   build-android-apk:
     name: Test & Build Android APK (Zero Local Downloads)
-    needs: test-and-validate
+    needs: test-cloud-backend
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -119,12 +99,12 @@ jobs:
 
       - name: Publish APK artifact summary
         run: |
-          echo "### Android APK Built" >> "$GITHUB_STEP_SUMMARY"
-          echo "Download the installable APK artifact **HeyChatbot-Android-APK** (`app-debug.apk`) from the Artifacts section of this workflow run." >> "$GITHUB_STEP_SUMMARY"
+          echo '### Android APK Built' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Download **HeyChatbot-Android-APK** (`app-debug.apk`) from the Artifacts section of this workflow run.' >> "$GITHUB_STEP_SUMMARY"
 
   build-windows-exe:
     name: Test & Build Windows Laptop EXE
-    needs: test-and-validate
+    needs: test-cloud-backend
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -153,7 +133,7 @@ jobs:
 
   deploy-aws-and-ec2:
     name: Deploy SAM Backend & Sync EC2 (ap-south-1)
-    needs: [test-and-validate, build-android-apk, build-windows-exe]
+    needs: [test-cloud-backend, build-android-apk, build-windows-exe]
     if: >-
       (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
       (github.event_name == 'workflow_dispatch' && inputs.deploy_aws_ec2 == 'true')
@@ -162,7 +142,21 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Check whether AWS deploy credentials are configured
+        id: check_aws
+        env:
+          HAS_ROLE: ${{ secrets.AWS_ROLE_TO_ASSUME != '' }}
+          HAS_KEY: ${{ secrets.AWS_ACCESS_KEY_ID != '' }}
+        run: |
+          if [ "$HAS_ROLE" = "true" ] || [ "$HAS_KEY" = "true" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo 'AWS deploy skipped: add `AWS_ROLE_TO_ASSUME` or `AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY` in GitHub Secrets when ready.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Configure AWS credentials
+        if: steps.check_aws.outputs.configured == 'true'
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
@@ -171,11 +165,13 @@ jobs:
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Set up AWS SAM CLI
+        if: steps.check_aws.outputs.configured == 'true'
         uses: aws-actions/setup-sam@v2
         with:
           use-installer: true
 
       - name: Build and deploy AWS SAM stack
+        if: steps.check_aws.outputs.configured == 'true'
         working-directory: cloud-backend
         run: |
           sam build --cached --parallel
@@ -188,12 +184,16 @@ jobs:
             --resolve-s3 \
             --parameter-overrides Environment=prod StateTableName=HeyChatbotState
 
-      - name: Sync repository on EC2 via AWS Systems Manager (if EC2_INSTANCE_ID set)
-        if: ${{ vars.EC2_INSTANCE_ID != '' || secrets.EC2_INSTANCE_ID != '' }}
+      - name: Sync repository on EC2 via AWS Systems Manager
+        if: steps.check_aws.outputs.configured == 'true'
         env:
-          TARGET_INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID || secrets.EC2_INSTANCE_ID }}
+          TARGET_INSTANCE_ID: ${{ secrets.EC2_INSTANCE_ID || vars.EC2_INSTANCE_ID }}
           REPO_URL: ${{ github.server_url }}/${{ github.repository }}.git
         run: |
+          if [ -z "${TARGET_INSTANCE_ID}" ]; then
+            echo "EC2_INSTANCE_ID not set; skipping EC2 SSM sync."
+            exit 0
+          fi
           aws ssm send-command \
             --region "${{ env.AWS_REGION }}" \
             --instance-ids "${TARGET_INSTANCE_ID}" \

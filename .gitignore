@@ -17,4 +17,6 @@ infra/terraform/.terraform/
 infra/terraform/*.tfstate*
 infra/terraform/*.tfvars
 infra/ansible/inventory/hosts.ini
+desktop-client/data/
+desktop-client/logs/
 
