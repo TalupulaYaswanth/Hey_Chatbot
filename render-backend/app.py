@@ -40,6 +40,7 @@ try:
     from .security import (
         extract_bearer_header,
         filter_trusted_meeting_url,
+        get_allowed_google_client_ids,
         get_gemini_api_key,
         get_google_oauth_config,
         get_signing_key,
@@ -54,6 +55,7 @@ except ImportError:  # Allows running directly via `uvicorn app:app` inside rend
     from security import (
         extract_bearer_header,
         filter_trusted_meeting_url,
+        get_allowed_google_client_ids,
         get_gemini_api_key,
         get_google_oauth_config,
         get_signing_key,
@@ -377,7 +379,8 @@ def create_app(db_path: Path | None = None) -> FastAPI:
     async def health() -> dict[str, Any]:
         gemini_ready = bool(os.environ.get("GEMINI_API_KEY", "").strip())
         auth_ready = bool(os.environ.get("WEBSOCKET_AUTH_TOKEN", "").strip())
-        google_ready = get_google_oauth_config() is not None
+        google_ids = get_allowed_google_client_ids()
+        google_ready = len(google_ids) > 0
         return {
             "service": "Hey Chatbot Backend",
             "platform": "Render",
@@ -385,6 +388,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             "authConfigured": auth_ready,
             "geminiConfigured": gemini_ready,
             "googleOAuthConfigured": google_ready,
+            "googleAllowedClients": len(google_ids),
             "activeWebSockets": hub.active_count,
             "endpoints": {
                 "httpAuth": "/auth/signup, /auth/login, /auth/google, /auth/profile, /auth/reset-password/*",
@@ -470,15 +474,19 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         raw_id_token = str(body.get("idToken") or "").strip()
         if not raw_id_token:
             raise HTTPException(status_code=400, detail="Missing Google idToken")
-        oauth_cfg = get_google_oauth_config()
-        client_id = oauth_cfg.get("client_id") if oauth_cfg else None
-        if not client_id:
-            raise HTTPException(status_code=500, detail="GOOGLE_OAUTH_CLIENT client_id is not configured on Render")
+        allowed_ids = get_allowed_google_client_ids()
+        if not allowed_ids:
+            raise HTTPException(
+                status_code=500,
+                detail="No Google OAuth client_id configured (set GOOGLE_OAUTH_CLIENT or GOOGLE_ALLOWED_CLIENT_IDS)",
+            )
 
         try:
-            claims = id_token.verify_oauth2_token(raw_id_token, _google_transport, audience=client_id)
+            claims = id_token.verify_oauth2_token(raw_id_token, _google_transport, audience=None)
         except ValueError as exc:
             raise HTTPException(status_code=401, detail="Invalid Google ID token") from exc
+        if str(claims.get("aud") or "") not in allowed_ids:
+            raise HTTPException(status_code=401, detail="Google ID token audience is not in allowed client IDs")
         if not claims.get("email_verified", False):
             raise HTTPException(status_code=401, detail="Google email is not verified")
 

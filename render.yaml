@@ -20,4 +20,10 @@ services:
         sync: false
       - key: GOOGLE_OAUTH_CLIENT
         sync: false
+      - key: GOOGLE_OAUTH_CLIENT_DESKTOP
+        sync: false
+      - key: GOOGLE_OAUTH_CLIENT_MOBILE
+        sync: false
+      - key: GOOGLE_ALLOWED_CLIENT_IDS
+        sync: false
 

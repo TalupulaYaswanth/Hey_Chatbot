@@ -66,19 +66,53 @@ def get_gemini_api_key() -> str:
     return raw.strip()
 
 
-def get_google_oauth_config() -> dict[str, Any] | None:
-    """Parse optional GOOGLE_OAUTH_CLIENT JSON env var if configured."""
-    raw = os.environ.get("GOOGLE_OAUTH_CLIENT", "").strip()
-    if not raw:
+def _unwrap_oauth_json(raw: str) -> dict[str, Any] | None:
+    cleaned = raw.strip()
+    if not cleaned:
         return None
-    parsed = json.loads(raw)
-    if isinstance(parsed, dict):
-        if isinstance(parsed.get("installed"), dict):
-            return {**parsed["installed"], **{k: v for k, v in parsed.items() if k != "installed"}}
-        if isinstance(parsed.get("web"), dict):
-            return {**parsed["web"], **{k: v for k, v in parsed.items() if k != "web"}}
-        return parsed
+    if not cleaned.startswith("{"):
+        return {"client_id": cleaned}
+    parsed = json.loads(cleaned)
+    if not isinstance(parsed, dict):
+        return None
+    for key in ("installed", "web", "android"):
+        if isinstance(parsed.get(key), dict):
+            return {**parsed[key], **{k: v for k, v in parsed.items() if k != key}}
+    return parsed
+
+
+def get_google_oauth_config() -> dict[str, Any] | None:
+    """Parse primary Google OAuth JSON from GOOGLE_OAUTH_CLIENT (or Desktop fallback)."""
+    for env_name in ("GOOGLE_OAUTH_CLIENT", "GOOGLE_OAUTH_CLIENT_DESKTOP", "GOOGLE_OAUTH_CLIENT_MOBILE"):
+        cfg = _unwrap_oauth_json(os.environ.get(env_name, ""))
+        if cfg:
+            return cfg
     return None
+
+
+def get_allowed_google_client_ids() -> list[str]:
+    """Return deduplicated client IDs across Web, Mobile, and Windows OAuth env vars."""
+    ids: list[str] = []
+
+    def _add(val: Any) -> None:
+        s = str(val or "").strip()
+        if s and s not in ids:
+            ids.append(s)
+
+    for env_name in ("GOOGLE_OAUTH_CLIENT", "GOOGLE_OAUTH_CLIENT_DESKTOP", "GOOGLE_OAUTH_CLIENT_MOBILE"):
+        cfg = _unwrap_oauth_json(os.environ.get(env_name, ""))
+        if not cfg:
+            continue
+        _add(cfg.get("client_id"))
+        extra = cfg.get("client_ids")
+        if isinstance(extra, list):
+            for item in extra:
+                _add(item)
+
+    for part in os.environ.get("GOOGLE_ALLOWED_CLIENT_IDS", "").split(","):
+        _add(part)
+
+    return ids
 
 
 def _b64url_encode(data: bytes) -> str:
@@ -176,3 +210,4 @@ def filter_trusted_meeting_url(candidate: str | None) -> str | None:
         if host == allowed or host.endswith(f".{allowed}"):
             return url
     return None
+

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import os
 import sys
 import tempfile
@@ -155,6 +156,51 @@ class TestRenderBackend(unittest.TestCase):
                 self.assertEqual(data["trustedLinks"], ["https://meet.google.com/xyz-abcd-efg"])
                 self.assertNotIn("112233", data["summary"])
                 self.assertTrue(mock_ctor.call_args.kwargs["vertexai"])
+
+    def test_google_oauth_accepts_web_mobile_and_desktop_client_ids(self) -> None:
+        env = {
+            "GOOGLE_OAUTH_CLIENT": json.dumps({"web": {"client_id": "web-client-1.apps.googleusercontent.com"}}),
+            "GOOGLE_OAUTH_CLIENT_MOBILE": "android-client-2.apps.googleusercontent.com",
+            "GOOGLE_OAUTH_CLIENT_DESKTOP": json.dumps({"installed": {"client_id": "win-client-3.apps.googleusercontent.com"}}),
+            "GOOGLE_ALLOWED_CLIENT_IDS": "extra-client-4.apps.googleusercontent.com",
+        }
+        with patch.dict(os.environ, env, clear=False):
+            with patch(
+                "app.id_token.verify_oauth2_token",
+                return_value={
+                    "aud": "android-client-2.apps.googleusercontent.com",
+                    "email": "mobileuser@gmail.com",
+                    "email_verified": True,
+                    "name": "Mobile User",
+                },
+            ):
+                ok_mobile = self.client.post("/auth/google", json={"idToken": "fake-id-token"})
+                self.assertEqual(ok_mobile.status_code, 200)
+                self.assertEqual(ok_mobile.json()["profile"]["email"], "mobileuser@gmail.com")
+
+            with patch(
+                "app.id_token.verify_oauth2_token",
+                return_value={
+                    "aud": "win-client-3.apps.googleusercontent.com",
+                    "email": "winuser@gmail.com",
+                    "email_verified": True,
+                    "name": "Windows User",
+                },
+            ):
+                ok_win = self.client.post("/auth/google", json={"idToken": "fake-id-token"})
+                self.assertEqual(ok_win.status_code, 200)
+                self.assertEqual(ok_win.json()["profile"]["email"], "winuser@gmail.com")
+
+            with patch(
+                "app.id_token.verify_oauth2_token",
+                return_value={
+                    "aud": "rogue-other-app.apps.googleusercontent.com",
+                    "email": "attacker@gmail.com",
+                    "email_verified": True,
+                },
+            ):
+                bad = self.client.post("/auth/google", json={"idToken": "fake-id-token"})
+                self.assertEqual(bad.status_code, 401)
 
 
 if __name__ == "__main__":
