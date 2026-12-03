@@ -73,11 +73,10 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Android SDK
+      - name: Set up Android SDK 35 & Build Tools
         uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK 35 & Build Tools
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+        with:
+          packages: 'platforms;android-35 build-tools;35.0.0 platform-tools'
 
       - name: Set up Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
@@ -86,7 +85,7 @@ jobs:
 
       - name: Run Android unit tests & build APK
         working-directory: mobile-android
-        run: gradle --no-daemon testDebugUnitTest assembleDebug
+        run: gradle --no-daemon testDebugUnitTest assembleDebug --stacktrace
 
       - name: Upload installable Android APK artifact
         uses: actions/upload-artifact@v4
