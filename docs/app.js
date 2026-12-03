@@ -1,5 +1,5 @@
 (() => {
-  const RELEASE_BASE = "https://github.com/TalupulaYaswanth/Hey_Chatbot/releases/latest/download";
+  const RELEASE_BASE = "https://github.com/TalupulaYaswanth/Hey_Chatbot/releases/download/latest";
   const STORAGE_KEY = "heychatbot_web_discussions_v1";
 
   const escapeHtml = (str) =>
