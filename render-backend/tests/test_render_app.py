@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import base64
 import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from fastapi.testclient import TestClient
 
@@ -123,6 +124,37 @@ class TestRenderBackend(unittest.TestCase):
         self.assertEqual(triage["category"], "INTERNSHIP_URGENT")
         self.assertNotIn("987654", triage["summary"])
         self.assertEqual(triage["meetingUrl"], "https://meet.google.com/abc-defg-hij")
+
+    def test_vertex_aq_key_uses_render_proxy_and_never_leaks_key(self) -> None:
+        token = issue_signed_token("vertex-client")
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "AQ.TestFake"}, clear=False):
+            with self.client.websocket_connect(
+                "/ws",
+                headers={"Authorization": f"Bearer {token}"},
+            ) as ws:
+                ws.send_json({"action": "get_gemini_token"})
+                reply = ws.receive_json()
+                self.assertEqual(reply["action"], "gemini_token")
+                self.assertEqual(reply["token"], "proxy:render")
+                self.assertEqual(reply["mode"], "vertex_proxy")
+                self.assertNotIn("AQ.TestFake", reply["token"])
+
+            fake_resp = MagicMock()
+            fake_resp.text = "Meeting link: https://meet.google.com/xyz-abcd-efg OTP 112233"
+            fake_client = MagicMock()
+            fake_client.models.generate_content.return_value = fake_resp
+            with patch("app.genai.Client", return_value=fake_client) as mock_ctor:
+                img_b64 = base64.b64encode(b"fake-jpeg").decode("ascii")
+                res = self.client.post(
+                    "/ai/analyze-screen",
+                    headers={"Authorization": f"Bearer {token}"},
+                    json={"imageBase64": img_b64, "question": "Summarize"},
+                )
+                self.assertEqual(res.status_code, 200)
+                data = res.json()
+                self.assertEqual(data["trustedLinks"], ["https://meet.google.com/xyz-abcd-efg"])
+                self.assertNotIn("112233", data["summary"])
+                self.assertTrue(mock_ctor.call_args.kwargs["vertexai"])
 
 
 if __name__ == "__main__":

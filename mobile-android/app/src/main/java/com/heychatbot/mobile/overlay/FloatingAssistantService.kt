@@ -31,6 +31,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import com.heychatbot.mobile.network.AwsWebSocketClient
+import com.heychatbot.mobile.security.SecureVault
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
 
@@ -49,6 +50,8 @@ class FloatingAssistantService : Service() {
 
     private var mediaProjection: MediaProjection? = null
     private var ephemeralToken: String? = null
+    private var backendHttpUrl: String? = null
+    private var backendAuthToken: String? = null
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -66,6 +69,12 @@ class FloatingAssistantService : Service() {
         }
 
         ephemeralToken = intent?.getStringExtra(EXTRA_GEMINI_TOKEN) ?: ephemeralToken
+        val vault = SecureVault(this)
+        backendHttpUrl = intent?.getStringExtra(EXTRA_BACKEND_URL) ?: vault.getHttpApiUrl() ?: backendHttpUrl
+        backendAuthToken = intent?.getStringExtra(EXTRA_BACKEND_AUTH_TOKEN)
+            ?: vault.getSessionToken()
+            ?: vault.getWsAuthToken()
+            ?: backendAuthToken
         val resultCode = intent?.getIntExtra(EXTRA_PROJECTION_RESULT_CODE, Activity.RESULT_CANCELED)
             ?: Activity.RESULT_CANCELED
         val projectionData: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -247,9 +256,18 @@ class FloatingAssistantService : Service() {
             statusLabel?.text = "Grant 'Screen Grab' permission in Hey Chatbot first."
             return
         }
-        val token = ephemeralToken
-        if (token.isNullOrBlank()) {
-            statusLabel?.text = "Connect WebSocket first so AWS issues a Gemini session token."
+        val token = ephemeralToken.orEmpty()
+        val rawAuth = backendAuthToken.orEmpty()
+        val bearer = if (rawAuth.contains(".")) {
+            rawAuth
+        } else if (rawAuth.isNotBlank()) {
+            AwsWebSocketClient.createSignedBearerToken(rawAuth, subject = "android-orb")
+        } else {
+            ""
+        }
+        val canUseProxy = !backendHttpUrl.isNullOrBlank() && bearer.isNotBlank()
+        if (token.isBlank() && !canUseProxy) {
+            statusLabel?.text = "Connect WebSocket or set Backend HTTP URL first."
             return
         }
 
@@ -263,7 +281,9 @@ class FloatingAssistantService : Service() {
             val result = ScreenGrabAnalyzer.analyzeScreenJpeg(
                 jpegBytes = jpegBytes,
                 question = "Explain this screen briefly and extract any meeting or coding links.",
-                bearerOrApiKey = token,
+                bearerOrApiKey = token.ifBlank { "proxy:render" },
+                backendHttpUrl = backendHttpUrl,
+                backendAuthToken = bearer,
             )
             mainHandler.post {
                 statusLabel?.text = result.summary
@@ -353,6 +373,8 @@ class FloatingAssistantService : Service() {
         const val EXTRA_PROJECTION_RESULT_CODE = "extra_proj_result_code"
         const val EXTRA_PROJECTION_DATA = "extra_proj_data"
         const val EXTRA_GEMINI_TOKEN = "extra_gemini_token"
+        const val EXTRA_BACKEND_URL = "extra_backend_url"
+        const val EXTRA_BACKEND_AUTH_TOKEN = "extra_backend_auth_token"
         private const val CHANNEL_ID = "heychatbot_floating_orb"
         private const val NOTIFICATION_ID = 4201
     }

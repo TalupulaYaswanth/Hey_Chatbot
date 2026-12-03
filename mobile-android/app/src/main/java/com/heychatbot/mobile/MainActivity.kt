@@ -180,6 +180,10 @@ class MainActivity : ComponentActivity() {
             putExtra(FloatingAssistantService.EXTRA_PROJECTION_RESULT_CODE, projectionResultCode)
             projectionDataIntent?.let { putExtra(FloatingAssistantService.EXTRA_PROJECTION_DATA, it) }
             latestEphemeralToken?.let { putExtra(FloatingAssistantService.EXTRA_GEMINI_TOKEN, it) }
+            vault.getHttpApiUrl()?.let { putExtra(FloatingAssistantService.EXTRA_BACKEND_URL, it) }
+            (vault.getSessionToken() ?: vault.getWsAuthToken())?.let {
+                putExtra(FloatingAssistantService.EXTRA_BACKEND_AUTH_TOKEN, it)
+            }
         }
         ContextCompat.startForegroundService(this, intent)
     }
