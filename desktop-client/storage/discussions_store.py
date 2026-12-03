@@ -7,6 +7,7 @@ always own their discussion files locally.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sqlite3
 import time
@@ -14,7 +15,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 DESKTOP_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DB_PATH = DESKTOP_ROOT / "data" / "discussions.db"
@@ -53,10 +54,19 @@ class DiscussionsStore:
         self.files_dir = files_dir
         self._init_db()
 
+    @contextlib.contextmanager
+    def _connect_db(self) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(self.db_path)
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
     def _init_db(self) -> None:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.files_dir.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect_db() as conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS discussions (
@@ -146,7 +156,7 @@ class DiscussionsStore:
         file_path = self._write_local_files(record)
         record.file_path = str(file_path)
 
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect_db() as conn:
             conn.execute(
                 """
                 INSERT INTO discussions (
@@ -190,7 +200,7 @@ class DiscussionsStore:
         file_path = self._write_local_files(record)
         record.file_path = str(file_path)
 
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect_db() as conn:
             conn.execute(
                 """
                 UPDATE discussions
@@ -203,7 +213,7 @@ class DiscussionsStore:
         return record
 
     def get_discussion(self, discussion_id: str) -> DiscussionRecord | None:
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect_db() as conn:
             row = conn.execute(
                 """
                 SELECT discussion_id, user_id, title, category,
@@ -226,7 +236,7 @@ class DiscussionsStore:
         )
 
     def list_discussions(self, user_id: str, query: str = "") -> list[DiscussionRecord]:
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect_db() as conn:
             rows = conn.execute(
                 """
                 SELECT discussion_id, user_id, title, category,
@@ -263,7 +273,7 @@ class DiscussionsStore:
             for p in (json_p, md_p):
                 if p.is_file():
                     p.unlink()
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect_db() as conn:
             conn.execute("DELETE FROM discussions WHERE discussion_id = ?", (discussion_id,))
             conn.commit()
 

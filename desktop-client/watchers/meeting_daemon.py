@@ -8,6 +8,7 @@ speaks a voice alert, and opens the meeting link in the default browser.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import ipaddress
 import logging
 import sqlite3
@@ -18,7 +19,7 @@ import webbrowser
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Iterator
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
@@ -122,9 +123,18 @@ class MeetingDaemon:
     )
     _scheduler: AsyncIOScheduler | None = field(default=None, init=False, repr=False)
 
+    @contextlib.contextmanager
+    def _connect_db(self) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(self.db_path)
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
     def _init_db(self) -> None:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect_db() as conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS meetings (
@@ -156,7 +166,7 @@ class MeetingDaemon:
         """Persist meeting records into local SQLite and return all unlaunched rows for today."""
         self._init_db()
         now_ts = int(time.time())
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect_db() as conn:
             for ev in events:
                 event_id = str(ev.get("eventId") or "")
                 start_iso = str(ev.get("startIso") or "")
@@ -207,7 +217,7 @@ class MeetingDaemon:
         ]
 
     def _mark_launched(self, event_id: str) -> None:
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect_db() as conn:
             conn.execute("UPDATE meetings SET launched = 1 WHERE event_id = ?", (event_id,))
             conn.commit()
 

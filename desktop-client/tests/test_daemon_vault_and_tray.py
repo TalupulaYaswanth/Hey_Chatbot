@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import sqlite3
 import sys
@@ -172,7 +173,7 @@ class TestMeetingDaemonAndKillSwitch(unittest.TestCase):
                 finally:
                     daemon.stop()
 
-                with sqlite3.connect(tmp_path / "meetings.db") as conn:
+                with contextlib.closing(sqlite3.connect(tmp_path / "meetings.db")) as conn:
                     launched_val = conn.execute(
                         "SELECT launched FROM meetings WHERE event_id = 'ev-101'"
                     ).fetchone()[0]

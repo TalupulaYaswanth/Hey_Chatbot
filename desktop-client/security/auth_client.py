@@ -7,6 +7,7 @@ reset passwords, update profiles, and log out cleanly offline.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import json
@@ -17,7 +18,7 @@ import sqlite3
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -63,9 +64,18 @@ class AuthClient:
         self.db_path = db_path
         self._init_local_db()
 
+    @contextlib.contextmanager
+    def _connect_db(self) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(self.db_path)
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
     def _init_local_db(self) -> None:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect_db() as conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS users (
@@ -179,7 +189,7 @@ class AuthClient:
         token = self.vault.get_secret(KEY_SESSION_TOKEN)
         if not uid or not token:
             return None
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect_db() as conn:
             row = conn.execute(
                 """
                 SELECT user_id, email, display_name, active_profile,
@@ -232,7 +242,7 @@ class AuthClient:
             self._store_session(profile, res["sessionToken"])
             return profile
 
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect_db() as conn:
             exists = conn.execute(
                 "SELECT 1 FROM users WHERE user_id = ? OR email = ?",
                 (clean_uid, clean_email),
@@ -262,7 +272,7 @@ class AuthClient:
             self._store_session(profile, res["sessionToken"])
             return profile
 
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect_db() as conn:
             row = conn.execute(
                 """
                 SELECT user_id, email, display_name, password_hash, active_profile,
@@ -308,7 +318,7 @@ class AuthClient:
             self._store_session(profile, res["sessionToken"])
             return profile
 
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect_db() as conn:
             row = conn.execute(
                 """
                 SELECT user_id, email, display_name, active_profile,
@@ -358,7 +368,7 @@ class AuthClient:
         code = f"{secrets.randbelow(900000) + 100000}"
         code_hash = hashlib.sha256(code.encode("utf-8")).hexdigest()
         expires = int(time.time()) + 900
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect_db() as conn:
             cur = conn.execute(
                 "UPDATE users SET reset_code_hash = ?, reset_expires_at = ? WHERE email = ?",
                 (code_hash, expires, clean_email),
@@ -383,7 +393,7 @@ class AuthClient:
 
         provided_hash = hashlib.sha256(code.strip().encode("utf-8")).hexdigest()
         now = int(time.time())
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect_db() as conn:
             row = conn.execute(
                 "SELECT reset_code_hash, reset_expires_at FROM users WHERE email = ?",
                 (clean_email,),
@@ -431,7 +441,7 @@ class AuthClient:
                     mail_calendar_mode=p.get("mailCalendarMode", profile.mail_calendar_mode),
                 )
 
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect_db() as conn:
             self._upsert_local_profile(profile, None, conn=conn, preserve_password=True)
             conn.commit()
         return profile
