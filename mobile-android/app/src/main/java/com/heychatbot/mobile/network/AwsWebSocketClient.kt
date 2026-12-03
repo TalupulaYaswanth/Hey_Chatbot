@@ -132,7 +132,12 @@ class AwsWebSocketClient(
             "mail.google.com",
             "calendar.google.com",
         )
-        private val TRUSTED_SUFFIXES = listOf("zoom.us", "teams.microsoft.com")
+        private val TRUSTED_SUFFIXES = listOf(
+            "zoom.us",
+            "teams.microsoft.com",
+            "codeforces.com",
+            "leetcode.com",
+        )
 
         fun isTrustedMeetingOrMailUrl(raw: String?): Boolean {
             if (raw.isNullOrBlank()) return false

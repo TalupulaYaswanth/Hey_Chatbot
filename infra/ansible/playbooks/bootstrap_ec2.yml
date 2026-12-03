@@ -1,0 +1,130 @@
+---
+- name: Bootstrap Ubuntu 24.04 EC2 builder for Hey Chatbot
+  hosts: heychatbot_builders
+  become: true
+  vars:
+    repo_url: "https://github.com/TalupulaYaswanth/Hey_Chatbot.git"
+    repo_dir: "/home/ubuntu/hey-chatbot"
+    aws_region: "ap-south-1"
+
+  tasks:
+    - name: Create 2G swapfile for t3.small build stability
+      ansible.builtin.shell: |
+        if [ ! -f /swapfile ]; then
+          fallocate -l 2G /swapfile
+          chmod 600 /swapfile
+          mkswap /swapfile
+          swapon /swapfile
+          grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+        fi
+      args:
+        creates: /swapfile
+
+    - name: Install base packages and Python 3.12
+      ansible.builtin.apt:
+        update_cache: true
+        name:
+          - ca-certificates
+          - curl
+          - git
+          - gnupg
+          - jq
+          - lsb-release
+          - python3.12
+          - python3.12-venv
+          - python3-pip
+          - unzip
+        state: present
+
+    - name: Add Docker official GPG key
+      ansible.builtin.shell: |
+        install -m 0755 -d /etc/apt/keyrings
+        curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+        chmod a+r /etc/apt/keyrings/docker.asc
+      args:
+        creates: /etc/apt/keyrings/docker.asc
+
+    - name: Configure Docker apt repository for Ubuntu noble
+      ansible.builtin.apt_repository:
+        repo: "deb [arch={{ 'amd64' if ansible_architecture == 'x86_64' else 'arm64' }} signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu {{ ansible_distribution_release }} stable"
+        filename: docker
+        state: present
+
+    - name: Install Docker Engine packages
+      ansible.builtin.apt:
+        update_cache: true
+        name:
+          - docker-ce
+          - docker-ce-cli
+          - containerd.io
+          - docker-buildx-plugin
+          - docker-compose-plugin
+        state: present
+
+    - name: Ensure Docker service is running and ubuntu user is in docker group
+      ansible.builtin.service:
+        name: docker
+        state: started
+        enabled: true
+
+    - name: Add ubuntu user to docker group
+      ansible.builtin.user:
+        name: ubuntu
+        groups: docker
+        append: true
+
+    - name: Install AWS CLI v2
+      ansible.builtin.shell: |
+        tmp_dir="$(mktemp -d)"
+        curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-{{ ansible_architecture }}.zip" -o "${tmp_dir}/awscliv2.zip"
+        unzip -q "${tmp_dir}/awscliv2.zip" -d "${tmp_dir}"
+        "${tmp_dir}/aws/install" --update
+        rm -rf "${tmp_dir}"
+      args:
+        creates: /usr/local/bin/aws
+
+    - name: Install AWS SAM CLI
+      ansible.builtin.shell: |
+        tmp_dir="$(mktemp -d)"
+        sam_arch="{{ 'x86_64' if ansible_architecture == 'x86_64' else 'arm64' }}"
+        curl -fsSL "https://github.com/aws/aws-sam-cli/releases/latest/download/aws-sam-cli-linux-${sam_arch}.zip" -o "${tmp_dir}/aws-sam-cli.zip"
+        unzip -q "${tmp_dir}/aws-sam-cli.zip" -d "${tmp_dir}/sam-installation"
+        "${tmp_dir}/sam-installation/install" --update
+        rm -rf "${tmp_dir}"
+      args:
+        creates: /usr/local/bin/sam
+
+    - name: Ensure /home/ubuntu/.aws directory exists
+      ansible.builtin.file:
+        path: /home/ubuntu/.aws
+        state: directory
+        owner: ubuntu
+        group: ubuntu
+        mode: "0700"
+      become_user: ubuntu
+
+    - name: Configure default AWS region for ubuntu user
+      ansible.builtin.copy:
+        dest: /home/ubuntu/.aws/config
+        owner: ubuntu
+        group: ubuntu
+        mode: "0600"
+        content: |
+          [default]
+          region = {{ aws_region }}
+          output = json
+      become_user: ubuntu
+
+    - name: Clone or update Hey_Chatbot monorepo
+      ansible.builtin.git:
+        repo: "{{ repo_url }}"
+        dest: "{{ repo_dir }}"
+        version: main
+        update: true
+      become_user: ubuntu
+
+    - name: Create Python 3.12 virtualenv for cloud-backend tests
+      ansible.builtin.command: "python3.12 -m venv {{ repo_dir }}/cloud-backend/.venv"
+      args:
+        creates: "{{ repo_dir }}/cloud-backend/.venv/bin/python"
+      become_user: ubuntu

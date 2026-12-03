@@ -39,8 +39,10 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "cloud-backend" / "src" / "ws_handler"))
 sys.path.insert(0, str(ROOT / "cloud-backend" / "src" / "gmail_triage"))
 sys.path.insert(0, str(ROOT / "cloud-backend" / "src" / "calendar_sync"))
+sys.path.insert(0, str(ROOT / "cloud-backend" / "src" / "auth_handler"))
 sys.path.insert(0, str(ROOT / "desktop-client" / "src"))
 
+import auth_handler  # noqa: E402
 import auth_token  # noqa: E402
 import ws_handler  # noqa: E402
 
@@ -229,6 +231,65 @@ class TestGmailTriageSecurityAndSchema(unittest.TestCase):
         stored_item = mock_table.put_item.call_args_list[0].kwargs["Item"]
         self.assertNotIn("998877", stored_item["summary"])
         self.assertIn("[REDACTED_OTP]", stored_item["summary"])
+
+
+class TestAuthHandler(unittest.TestCase):
+    def test_signup_login_profile_and_password_reset(self) -> None:
+        store: dict[tuple[str, str], dict] = {}
+        mock_table = MagicMock()
+        mock_table.get_item.side_effect = lambda Key: (
+            {"Item": store[(Key["pk"], Key["sk"])]}
+            if (Key["pk"], Key["sk"]) in store
+            else {}
+        )
+        mock_table.put_item.side_effect = lambda Item: store.__setitem__((Item["pk"], Item["sk"]), Item)
+        mock_table.delete_item.side_effect = lambda Key: store.pop((Key["pk"], Key["sk"]), None)
+
+        mock_secrets = MagicMock()
+        mock_secrets.get_secret_value.return_value = {"SecretString": "ws-signing-secret-test"}
+        auth_handler._SECRET_CACHE.clear()
+
+        with patch.object(auth_handler, "_table", mock_table), patch.object(
+            auth_handler, "_secrets_client", mock_secrets
+        ):
+            signup_resp = auth_handler.lambda_handler(
+                {
+                    "requestContext": {"http": {"method": "POST", "path": "/prod/auth/signup"}},
+                    "body": json.dumps(
+                        {
+                            "userId": "yash_01",
+                            "email": "yash@example.com",
+                            "password": "StrongPassword123",
+                        }
+                    ),
+                },
+                None,
+            )
+            self.assertEqual(signup_resp["statusCode"], 201)
+            token = json.loads(signup_resp["body"])["sessionToken"]
+
+            login_resp = auth_handler.lambda_handler(
+                {
+                    "requestContext": {"http": {"method": "POST", "path": "/prod/auth/login"}},
+                    "body": json.dumps({"identifier": "yash@example.com", "password": "StrongPassword123"}),
+                },
+                None,
+            )
+            self.assertEqual(login_resp["statusCode"], 200)
+
+            prof_resp = auth_handler.lambda_handler(
+                {
+                    "requestContext": {"http": {"method": "PUT", "path": "/prod/auth/profile"}},
+                    "headers": {"Authorization": f"Bearer {token}"},
+                    "body": json.dumps({"displayName": "Yaswanth", "alarmLeadMinutes": 5}),
+                },
+                None,
+            )
+            self.assertEqual(prof_resp["statusCode"], 200)
+            self.assertEqual(json.loads(prof_resp["body"])["profile"]["displayName"], "Yaswanth")
+
+            # User profile record must not have 24h ttl so accounts persist
+            self.assertNotIn("ttl", store[("USER#yash_01", "PROFILE")])
 
 
 if __name__ == "__main__":

@@ -38,8 +38,11 @@ from actions.safe_tools import (  # noqa: E402
     SafeToolContext,
     toggle_screen_mentor,
 )
-from security.onboarding import ensure_user_credentials, prompt_user_setup_gui  # noqa: E402
+from security.auth_client import AuthClient  # noqa: E402
+from security.onboarding import prompt_user_setup_gui  # noqa: E402
 from security.vault import SecretVault  # noqa: E402
+from ui.branding import render_logo_image  # noqa: E402
+from ui.desktop_studio import HeyChatbotDesktopStudio  # noqa: E402
 from voice.gemini_live import build_live_client, run_live_session  # noqa: E402
 from voice.wake_word import WakeWordGate  # noqa: E402
 from watchers.meeting_daemon import MeetingDaemon  # noqa: E402
@@ -79,6 +82,7 @@ class HeyChatbotApp:
         tool_ctx: SafeToolContext | None = None,
     ) -> None:
         self.vault = vault or SecretVault()
+        self.auth_client = AuthClient(vault=self.vault)
         self.tool_ctx = tool_ctx or DEFAULT_TOOL_CONTEXT
         self.gate = WakeWordGate()
         self.meeting_daemon = MeetingDaemon(tool_ctx=self.tool_ctx)
@@ -92,6 +96,7 @@ class HeyChatbotApp:
         self._stop_event: asyncio.Event | None = None
         self._bg_thread: threading.Thread | None = None
         self._tray_icon: pystray.Icon | None = None
+        self._studio: HeyChatbotDesktopStudio | None = None
         self._hotkey_handle: Any = None
         self._current_status: TrayStatus = TrayStatus.IDLE
 
@@ -157,8 +162,14 @@ class HeyChatbotApp:
             daemon=True,
         ).start()
 
+    def _open_studio_menu(self, _icon: pystray.Icon, _item: pystray.MenuItem) -> None:
+        if self._studio is not None:
+            self._studio.root.after(0, self._studio.bring_to_front)
+
     def _quit_menu(self, icon: pystray.Icon, _item: pystray.MenuItem) -> None:
         self.shutdown()
+        if self._studio is not None:
+            self._studio.root.after(0, self._studio.root.destroy)
         icon.stop()
 
     def _refresh_tray_visuals(self) -> None:
@@ -271,8 +282,7 @@ class HeyChatbotApp:
             self._bg_thread.join(timeout=3.0)
 
     def run(self) -> None:
-        """Prompt for per-user Email/Calendar login if needed, then run tray + asyncio."""
-        ensure_user_credentials(self.vault)
+        """Launch Studio UI (with Auth Gate + Side Header + Siri/Gravity pill), tray, and asyncio."""
         self._start_background_loop()
         self._register_kill_switch_hotkey()
 
@@ -286,11 +296,8 @@ class HeyChatbotApp:
                 enabled=False,
             ),
             pystray.Menu.SEPARATOR,
-            pystray.MenuItem(
-                "Configure Email & Calendar Login",
-                self._configure_login_menu,
-                default=True,
-            ),
+            pystray.MenuItem("Open Hey Chatbot Studio", self._open_studio_menu, default=True),
+            pystray.MenuItem("Configure Email & Calendar Login", self._configure_login_menu),
             pystray.MenuItem("Push-to-Talk (Listen)", self._trigger_ptt_menu),
             pystray.MenuItem(
                 "Screen Sharing Mentor",
@@ -312,13 +319,24 @@ class HeyChatbotApp:
 
         self._tray_icon = pystray.Icon(
             name="HeyChatbot",
-            icon=build_status_icon(TrayStatus.IDLE),
+            icon=render_logo_image(64),
             title="Hey Chatbot - Idle",
             menu=menu,
         )
+        threading.Thread(target=self._tray_icon.run, name="hey-chatbot-tray", daemon=True).start()
+
+        self._studio = HeyChatbotDesktopStudio(
+            vault=self.vault,
+            auth_client=self.auth_client,
+            gate=self.gate,
+            tool_ctx=self.tool_ctx,
+            on_kill_switch=self.activate_privacy_kill_switch,
+        )
         try:
-            self._tray_icon.run()
+            self._studio.run()
         finally:
+            if self._tray_icon is not None:
+                self._tray_icon.stop()
             self.shutdown()
 
 

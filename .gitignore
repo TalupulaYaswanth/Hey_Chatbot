@@ -13,4 +13,8 @@ mobile-android/app/build/
 *.aab
 *.jks
 *.keystore
+infra/terraform/.terraform/
+infra/terraform/*.tfstate*
+infra/terraform/*.tfvars
+infra/ansible/inventory/hosts.ini
 

@@ -20,6 +20,10 @@ KEY_GOOGLE_OAUTH_CLIENT_ID = "GOOGLE_OAUTH_CLIENT_ID"
 KEY_GOOGLE_OAUTH_CLIENT_SECRET = "GOOGLE_OAUTH_CLIENT_SECRET"
 KEY_GEMINI_API_KEY = "GEMINI_API_KEY"
 KEY_WEBSOCKET_URL = "WEBSOCKET_URL"
+KEY_HTTP_API_URL = "HTTP_API_URL"
+KEY_SESSION_TOKEN = "SESSION_TOKEN"
+KEY_USER_ID = "USER_ID"
+KEY_USER_EMAIL = "USER_EMAIL"
 
 
 def is_windows_credential_manager_active() -> bool:
@@ -80,6 +84,16 @@ class SecretVault:
 
     def get_gemini_api_key(self) -> str | None:
         return self.get_secret(KEY_GEMINI_API_KEY)
+
+    def clear_session(self) -> None:
+        """Log out current user while preserving device-level backend URLs."""
+        for key in (
+            KEY_SESSION_TOKEN,
+            KEY_USER_ID,
+            KEY_USER_EMAIL,
+            KEY_WEBSOCKET_AUTH_TOKEN,
+        ):
+            self.delete_secret(key)
 
 
 def main() -> int:

@@ -18,6 +18,7 @@ if str(DESKTOP_ROOT) not in sys.path:
     sys.path.insert(0, str(DESKTOP_ROOT))
 
 from actions.safe_tools import SafeToolContext  # noqa: E402
+from security.auth_client import AuthClient  # noqa: E402
 from security.onboarding import ensure_user_credentials, has_required_user_credentials  # noqa: E402
 from security.vault import (  # noqa: E402
     KEY_GOOGLE_OAUTH_CLIENT_ID,
@@ -291,6 +292,37 @@ class TestMeetingDaemonAndKillSwitch(unittest.TestCase):
 
         token = asyncio.run(_run())
         self.assertEqual(token, "auth_tokens/single-use-123")
+
+    def test_auth_client_signup_login_google_reset_profile_and_logout(self) -> None:
+        mem_ring = _InMemoryKeyring()
+        vault = SecretVault(allow_non_windows_backend=True)
+        with tempfile.TemporaryDirectory() as tmpdir, patch(
+            "security.vault.keyring.set_password", mem_ring.set_password
+        ), patch("security.vault.keyring.get_password", mem_ring.get_password), patch(
+            "security.vault.keyring.delete_password", mem_ring.delete_password
+        ):
+            client = AuthClient(vault=vault, db_path=Path(tmpdir) / "accounts.db")
+            prof = client.signup("yaswanth1", "yaswanth@example.com", "PassWord99")
+            self.assertEqual(prof.user_id, "yaswanth1")
+            self.assertIsNotNone(client.current_session_profile())
+
+            prof.display_name = "Yaswanth T"
+            prof.alarm_lead_minutes = 5
+            updated = client.update_profile(prof)
+            self.assertEqual(updated.display_name, "Yaswanth T")
+
+            code = client.request_password_reset("yaswanth@example.com")
+            self.assertIsNotNone(code)
+            client.confirm_password_reset("yaswanth@example.com", code or "", "NewPassWord88")
+
+            client.logout()
+            self.assertIsNone(client.current_session_profile())
+
+            logged_in = client.login("yaswanth1", "NewPassWord88")
+            self.assertEqual(logged_in.display_name, "Yaswanth T")
+
+            google_prof = client.continue_with_google("googleuser@gmail.com", "Google User")
+            self.assertEqual(google_prof.auth_provider, "google")
 
 
 if __name__ == "__main__":

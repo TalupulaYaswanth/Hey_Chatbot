@@ -82,6 +82,7 @@ pipeline {
                         pip install -r cloud-backend/src/ws_handler/requirements.txt
                         pip install -r cloud-backend/src/gmail_triage/requirements.txt
                         pip install -r cloud-backend/src/calendar_sync/requirements.txt
+                        pip install -r cloud-backend/src/auth_handler/requirements.txt
 
                         python -m unittest discover -s cloud-backend/tests -v
 

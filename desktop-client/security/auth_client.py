@@ -1,0 +1,465 @@
+"""Authentication & profile client for Hey Chatbot laptop app.
+
+Talks to AWS HTTP API /auth/* endpoints when configured, with a salted
+PBKDF2-SHA256 local SQLite fallback so users can also create accounts, log in,
+reset passwords, update profiles, and log out cleanly offline.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import sqlite3
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+from security.vault import (
+    KEY_HTTP_API_URL,
+    KEY_SESSION_TOKEN,
+    KEY_USER_EMAIL,
+    KEY_USER_ID,
+    SecretVault,
+)
+
+DESKTOP_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_AUTH_DB = DESKTOP_ROOT / "data" / "local_accounts.db"
+
+_RE_USER_ID = re.compile(r"^[a-zA-Z0-9_.-]{3,32}$")
+_RE_EMAIL = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
+_PBKDF2_ITERS = 300_000
+
+
+@dataclass
+class UserProfile:
+    user_id: str
+    email: str
+    display_name: str
+    active_profile: str = "Internship & Placement"
+    alarm_lead_minutes: int = 1
+    auto_open_meeting_link: bool = True
+    auth_provider: str = "password"
+
+
+class AuthClient:
+    """Manages user signup, login, Google continuation, password reset, profile, and logout."""
+
+    def __init__(
+        self,
+        vault: SecretVault,
+        db_path: Path = DEFAULT_AUTH_DB,
+    ) -> None:
+        self.vault = vault
+        self.db_path = db_path
+        self._init_local_db()
+
+    def _init_local_db(self) -> None:
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS users (
+                    user_id TEXT PRIMARY KEY,
+                    email TEXT UNIQUE NOT NULL,
+                    display_name TEXT NOT NULL,
+                    password_hash TEXT,
+                    auth_provider TEXT NOT NULL,
+                    active_profile TEXT NOT NULL,
+                    alarm_lead_minutes INTEGER NOT NULL DEFAULT 1,
+                    auto_open_meeting_link INTEGER NOT NULL DEFAULT 1,
+                    reset_code_hash TEXT,
+                    reset_expires_at INTEGER DEFAULT 0
+                )
+                """
+            )
+            conn.commit()
+
+    def _http_base_url(self) -> str | None:
+        val = (self.vault.get_secret(KEY_HTTP_API_URL) or "").strip().rstrip("/")
+        return val if val.startswith("https://") else None
+
+    def _http_json(
+        self,
+        method: str,
+        path: str,
+        payload: dict[str, Any] | None = None,
+        bearer_token: str | None = None,
+    ) -> dict[str, Any]:
+        base = self._http_base_url()
+        if not base:
+            raise RuntimeError("HTTP API URL not configured")
+        headers = {"Content-Type": "application/json"}
+        if bearer_token:
+            headers["Authorization"] = f"Bearer {bearer_token}"
+        data = json.dumps(payload).encode("utf-8") if payload is not None else None
+        req = Request(f"{base}{path}", data=data, headers=headers, method=method)
+        try:
+            with urlopen(req, timeout=12) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except HTTPError as exc:
+            err_body = exc.read().decode("utf-8", errors="replace")
+            try:
+                err_msg = json.loads(err_body).get("error") or err_body
+            except json.JSONDecodeError:
+                err_msg = err_body
+            raise ValueError(str(err_msg)) from exc
+        except URLError as exc:
+            raise RuntimeError(f"Network error: {exc.reason}") from exc
+
+    @staticmethod
+    def _hash_pw(password: str) -> str:
+        salt = os.urandom(16)
+        digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, _PBKDF2_ITERS)
+        return f"pbkdf2_sha256${_PBKDF2_ITERS}${salt.hex()}${digest.hex()}"
+
+    @staticmethod
+    def _verify_pw(password: str, stored: str) -> bool:
+        try:
+            scheme, iters_s, salt_hex, hash_hex = stored.split("$", 3)
+            if scheme != "pbkdf2_sha256":
+                return False
+            actual = hashlib.pbkdf2_hmac(
+                "sha256",
+                password.encode("utf-8"),
+                bytes.fromhex(salt_hex),
+                int(iters_s),
+            )
+            return hmac.compare_digest(actual, bytes.fromhex(hash_hex))
+        except ValueError:
+            return False
+
+    def _store_session(self, profile: UserProfile, session_token: str) -> None:
+        self.vault.set_secret(KEY_USER_ID, profile.user_id)
+        self.vault.set_secret(KEY_USER_EMAIL, profile.email)
+        self.vault.set_secret(KEY_SESSION_TOKEN, session_token)
+        # Also keep websocket auth token in sync so WebSocket $connect succeeds seamlessly
+        if session_token:
+            self.vault.set_websocket_auth_token(session_token)
+
+    def current_session_profile(self) -> UserProfile | None:
+        uid = self.vault.get_secret(KEY_USER_ID)
+        token = self.vault.get_secret(KEY_SESSION_TOKEN)
+        if not uid or not token:
+            return None
+        with sqlite3.connect(self.db_path) as conn:
+            row = conn.execute(
+                """
+                SELECT user_id, email, display_name, active_profile,
+                       alarm_lead_minutes, auto_open_meeting_link, auth_provider
+                FROM users WHERE user_id = ?
+                """,
+                (uid,),
+            ).fetchone()
+        if row:
+            return UserProfile(
+                user_id=row[0],
+                email=row[1],
+                display_name=row[2],
+                active_profile=row[3],
+                alarm_lead_minutes=int(row[4]),
+                auto_open_meeting_link=bool(row[5]),
+                auth_provider=row[6],
+            )
+        email = self.vault.get_secret(KEY_USER_EMAIL) or ""
+        return UserProfile(user_id=uid, email=email, display_name=uid)
+
+    def signup(self, user_id: str, email: str, password: str, display_name: str = "") -> UserProfile:
+        clean_uid = user_id.strip()
+        clean_email = email.strip().lower()
+        clean_name = (display_name or clean_uid).strip()[:60]
+        if not _RE_USER_ID.match(clean_uid):
+            raise ValueError("User ID must be 3-32 characters (letters, digits, _ . -).")
+        if not _RE_EMAIL.match(clean_email):
+            raise ValueError("Please enter a valid email address.")
+        if len(password) < 8:
+            raise ValueError("Password must be at least 8 characters.")
+
+        if self._http_base_url():
+            res = self._http_json(
+                "POST",
+                "/auth/signup",
+                {
+                    "userId": clean_uid,
+                    "email": clean_email,
+                    "password": password,
+                    "displayName": clean_name,
+                },
+            )
+            p = res["profile"]
+            profile = UserProfile(
+                user_id=p["userId"],
+                email=p["email"],
+                display_name=p["displayName"],
+                active_profile=p["activeProfile"],
+                alarm_lead_minutes=int(p["alarmLeadMinutes"]),
+                auto_open_meeting_link=bool(p["autoOpenMeetingLink"]),
+                auth_provider=p["authProvider"],
+            )
+            self._upsert_local_profile(profile, self._hash_pw(password))
+            self._store_session(profile, res["sessionToken"])
+            return profile
+
+        with sqlite3.connect(self.db_path) as conn:
+            exists = conn.execute(
+                "SELECT 1 FROM users WHERE user_id = ? OR email = ?",
+                (clean_uid, clean_email),
+            ).fetchone()
+            if exists:
+                raise ValueError("User ID or email is already registered.")
+            profile = UserProfile(
+                user_id=clean_uid,
+                email=clean_email,
+                display_name=clean_name,
+                auth_provider="password",
+            )
+            self._upsert_local_profile(profile, self._hash_pw(password), conn=conn)
+            conn.commit()
+        self._store_session(profile, f"local.{secrets.token_urlsafe(24)}")
+        return profile
+
+    def login(self, identifier: str, password: str) -> UserProfile:
+        ident = identifier.strip()
+        if not ident or not password:
+            raise ValueError("Email/User ID and password are required.")
+
+        if self._http_base_url():
+            res = self._http_json("POST", "/auth/login", {"identifier": ident, "password": password})
+            p = res["profile"]
+            profile = UserProfile(
+                user_id=p["userId"],
+                email=p["email"],
+                display_name=p["displayName"],
+                active_profile=p["activeProfile"],
+                alarm_lead_minutes=int(p["alarmLeadMinutes"]),
+                auto_open_meeting_link=bool(p["autoOpenMeetingLink"]),
+                auth_provider=p["authProvider"],
+            )
+            self._upsert_local_profile(profile, self._hash_pw(password))
+            self._store_session(profile, res["sessionToken"])
+            return profile
+
+        with sqlite3.connect(self.db_path) as conn:
+            row = conn.execute(
+                """
+                SELECT user_id, email, display_name, password_hash, active_profile,
+                       alarm_lead_minutes, auto_open_meeting_link, auth_provider
+                FROM users WHERE user_id = ? OR email = ?
+                """,
+                (ident, ident.lower()),
+            ).fetchone()
+        if not row or not row[3] or not self._verify_pw(password, row[3]):
+            raise ValueError("Invalid User ID/email or password.")
+
+        profile = UserProfile(
+            user_id=row[0],
+            email=row[1],
+            display_name=row[2],
+            active_profile=row[4],
+            alarm_lead_minutes=int(row[5]),
+            auto_open_meeting_link=bool(row[6]),
+            auth_provider=row[7],
+        )
+        self._store_session(profile, f"local.{secrets.token_urlsafe(24)}")
+        return profile
+
+    def continue_with_google(
+        self,
+        email: str,
+        display_name: str = "",
+        id_token_str: str = "",
+    ) -> UserProfile:
+        """Sign in or register seamlessly via Google email without needing a password."""
+        clean_email = email.strip().lower()
+        if not _RE_EMAIL.match(clean_email):
+            raise ValueError("Valid Google email is required.")
+
+        if self._http_base_url() and id_token_str:
+            res = self._http_json("POST", "/auth/google", {"idToken": id_token_str})
+            p = res["profile"]
+            profile = UserProfile(
+                user_id=p["userId"],
+                email=p["email"],
+                display_name=p["displayName"],
+                active_profile=p["activeProfile"],
+                alarm_lead_minutes=int(p["alarmLeadMinutes"]),
+                auto_open_meeting_link=bool(p["autoOpenMeetingLink"]),
+                auth_provider="google",
+            )
+            self._upsert_local_profile(profile, None)
+            self._store_session(profile, res["sessionToken"])
+            return profile
+
+        with sqlite3.connect(self.db_path) as conn:
+            row = conn.execute(
+                """
+                SELECT user_id, email, display_name, active_profile,
+                       alarm_lead_minutes, auto_open_meeting_link
+                FROM users WHERE email = ?
+                """,
+                (clean_email,),
+            ).fetchone()
+            if row:
+                profile = UserProfile(
+                    user_id=row[0],
+                    email=row[1],
+                    display_name=row[2],
+                    active_profile=row[3],
+                    alarm_lead_minutes=int(row[4]),
+                    auto_open_meeting_link=bool(row[5]),
+                    auth_provider="google",
+                )
+            else:
+                base_id = re.sub(r"[^a-zA-Z0-9_.-]", "_", clean_email.split("@", 1)[0])[:24] or "user"
+                profile = UserProfile(
+                    user_id=f"{base_id}_{secrets.token_hex(2)}",
+                    email=clean_email,
+                    display_name=(display_name or clean_email.split("@", 1)[0])[:60],
+                    auth_provider="google",
+                )
+                self._upsert_local_profile(profile, None, conn=conn)
+                conn.commit()
+
+        self._store_session(profile, f"local.{secrets.token_urlsafe(24)}")
+        return profile
+
+    def request_password_reset(self, email: str) -> str | None:
+        """Issue a 15-minute reset code (returns code only in offline local mode)."""
+        clean_email = email.strip().lower()
+        if not _RE_EMAIL.match(clean_email):
+            raise ValueError("Valid email address is required.")
+
+        if self._http_base_url():
+            self._http_json("POST", "/auth/reset-password/request", {"email": clean_email})
+            return None
+
+        code = f"{secrets.randbelow(900000) + 100000}"
+        code_hash = hashlib.sha256(code.encode("utf-8")).hexdigest()
+        expires = int(time.time()) + 900
+        with sqlite3.connect(self.db_path) as conn:
+            cur = conn.execute(
+                "UPDATE users SET reset_code_hash = ?, reset_expires_at = ? WHERE email = ?",
+                (code_hash, expires, clean_email),
+            )
+            conn.commit()
+            if cur.rowcount == 0:
+                raise ValueError("No local account found with that email.")
+        return code
+
+    def confirm_password_reset(self, email: str, code: str, new_password: str) -> None:
+        clean_email = email.strip().lower()
+        if len(new_password) < 8:
+            raise ValueError("New password must be at least 8 characters.")
+
+        if self._http_base_url():
+            self._http_json(
+                "POST",
+                "/auth/reset-password/confirm",
+                {"email": clean_email, "code": code.strip(), "newPassword": new_password},
+            )
+            return
+
+        provided_hash = hashlib.sha256(code.strip().encode("utf-8")).hexdigest()
+        now = int(time.time())
+        with sqlite3.connect(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT reset_code_hash, reset_expires_at FROM users WHERE email = ?",
+                (clean_email,),
+            ).fetchone()
+            if not row or not row[0] or int(row[1]) < now or not hmac.compare_digest(provided_hash, row[0]):
+                raise ValueError("Invalid or expired reset code.")
+            conn.execute(
+                """
+                UPDATE users
+                SET password_hash = ?, reset_code_hash = NULL, reset_expires_at = 0
+                WHERE email = ?
+                """,
+                (self._hash_pw(new_password), clean_email),
+            )
+            conn.commit()
+
+    def update_profile(self, profile: UserProfile) -> UserProfile:
+        if self._http_base_url():
+            token = self.vault.get_secret(KEY_SESSION_TOKEN)
+            if token:
+                res = self._http_json(
+                    "PUT",
+                    "/auth/profile",
+                    {
+                        "displayName": profile.display_name,
+                        "activeProfile": profile.active_profile,
+                        "alarmLeadMinutes": profile.alarm_lead_minutes,
+                        "autoOpenMeetingLink": profile.auto_open_meeting_link,
+                    },
+                    bearer_token=token,
+                )
+                p = res["profile"]
+                profile = UserProfile(
+                    user_id=p["userId"],
+                    email=p["email"],
+                    display_name=p["displayName"],
+                    active_profile=p["activeProfile"],
+                    alarm_lead_minutes=int(p["alarmLeadMinutes"]),
+                    auto_open_meeting_link=bool(p["autoOpenMeetingLink"]),
+                    auth_provider=p.get("authProvider", profile.auth_provider),
+                )
+
+        with sqlite3.connect(self.db_path) as conn:
+            self._upsert_local_profile(profile, None, conn=conn, preserve_password=True)
+            conn.commit()
+        return profile
+
+    def logout(self) -> None:
+        self.vault.clear_session()
+
+    def _upsert_local_profile(
+        self,
+        profile: UserProfile,
+        password_hash: str | None,
+        conn: sqlite3.Connection | None = None,
+        preserve_password: bool = False,
+    ) -> None:
+        own_conn = conn is None
+        db = conn or sqlite3.connect(self.db_path)
+        try:
+            if preserve_password:
+                existing = db.execute(
+                    "SELECT password_hash FROM users WHERE user_id = ?",
+                    (profile.user_id,),
+                ).fetchone()
+                if existing:
+                    password_hash = existing[0]
+            db.execute(
+                """
+                INSERT INTO users (
+                    user_id, email, display_name, password_hash, auth_provider,
+                    active_profile, alarm_lead_minutes, auto_open_meeting_link
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    display_name = excluded.display_name,
+                    active_profile = excluded.active_profile,
+                    alarm_lead_minutes = excluded.alarm_lead_minutes,
+                    auto_open_meeting_link = excluded.auto_open_meeting_link
+                """,
+                (
+                    profile.user_id,
+                    profile.email,
+                    profile.display_name,
+                    password_hash,
+                    profile.auth_provider,
+                    profile.active_profile,
+                    profile.alarm_lead_minutes,
+                    1 if profile.auto_open_meeting_link else 0,
+                ),
+            )
+            if own_conn:
+                db.commit()
+        finally:
+            if own_conn:
+                db.close()

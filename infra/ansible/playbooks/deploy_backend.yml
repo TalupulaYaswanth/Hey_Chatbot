@@ -1,0 +1,54 @@
+---
+- name: Test, build, and deploy Hey Chatbot SAM backend from EC2
+  hosts: heychatbot_builders
+  become: false
+  vars:
+    repo_dir: "/home/ubuntu/hey-chatbot"
+    stack_name: "hey-chatbot-prod"
+    aws_region: "ap-south-1"
+    environment_name: "prod"
+
+  tasks:
+    - name: Pull latest main branch
+      ansible.builtin.git:
+        repo: "https://github.com/TalupulaYaswanth/Hey_Chatbot.git"
+        dest: "{{ repo_dir }}"
+        version: main
+        update: true
+
+    - name: Install backend test dependencies in virtualenv
+      ansible.builtin.pip:
+        virtualenv: "{{ repo_dir }}/cloud-backend/.venv"
+        requirements: "{{ item }}"
+      loop:
+        - "{{ repo_dir }}/cloud-backend/src/ws_handler/requirements.txt"
+        - "{{ repo_dir }}/cloud-backend/src/gmail_triage/requirements.txt"
+        - "{{ repo_dir }}/cloud-backend/src/calendar_sync/requirements.txt"
+
+    - name: Run cloud-backend Python unit tests
+      ansible.builtin.command:
+        cmd: "{{ repo_dir }}/cloud-backend/.venv/bin/python -m unittest discover -s tests -v"
+        chdir: "{{ repo_dir }}/cloud-backend"
+
+    - name: Validate SAM template
+      ansible.builtin.command:
+        cmd: "sam validate --template-file template.yaml --region {{ aws_region }}"
+        chdir: "{{ repo_dir }}/cloud-backend"
+
+    - name: Build SAM deployment artifacts
+      ansible.builtin.command:
+        cmd: "sam build --cached --parallel"
+        chdir: "{{ repo_dir }}/cloud-backend"
+
+    - name: Deploy Hey Chatbot SAM stack to ap-south-1
+      ansible.builtin.command:
+        cmd: >-
+          sam deploy
+          --stack-name {{ stack_name }}
+          --region {{ aws_region }}
+          --capabilities CAPABILITY_IAM
+          --no-confirm-changeset
+          --no-fail-on-empty-changeset
+          --resolve-s3
+          --parameter-overrides Environment={{ environment_name }} StateTableName=HeyChatbotState
+        chdir: "{{ repo_dir }}/cloud-backend"

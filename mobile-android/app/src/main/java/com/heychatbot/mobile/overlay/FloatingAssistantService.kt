@@ -1,0 +1,353 @@
+package com.heychatbot.mobile.overlay
+
+import android.app.Activity
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.ImageReader
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.provider.Settings
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.core.app.NotificationCompat
+import com.heychatbot.mobile.network.AwsWebSocketClient
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.Executors
+
+/**
+ * Floating draggable "Sound Orb" overlay rendered over other Android apps.
+ * When tapped, lets the user grab the current screen frame in memory, pass it
+ * to Gemini AI, extract trusted links, and open allowlisted pages.
+ */
+class FloatingAssistantService : Service() {
+
+    private lateinit var windowManager: WindowManager
+    private var rootOverlayView: LinearLayout? = null
+    private var expandedPanel: LinearLayout? = null
+    private var statusLabel: TextView? = null
+    private var linksContainer: LinearLayout? = null
+
+    private var mediaProjection: MediaProjection? = null
+    private var ephemeralToken: String? = null
+    private val ioExecutor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        if (!Settings.canDrawOverlays(this)) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        ephemeralToken = intent?.getStringExtra(EXTRA_GEMINI_TOKEN) ?: ephemeralToken
+        val resultCode = intent?.getIntExtra(EXTRA_PROJECTION_RESULT_CODE, Activity.RESULT_CANCELED)
+            ?: Activity.RESULT_CANCELED
+        val projectionData: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent?.getParcelableExtra(EXTRA_PROJECTION_DATA, Intent::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent?.getParcelableExtra(EXTRA_PROJECTION_DATA)
+        }
+
+        val hasProjection = resultCode == Activity.RESULT_OK && projectionData != null
+        startForegroundNotification(hasProjection)
+
+        if (hasProjection && mediaProjection == null) {
+            val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            mediaProjection = mgr.getMediaProjection(resultCode, projectionData!!)
+        }
+
+        if (rootOverlayView == null) {
+            attachFloatingOrb()
+        }
+        return START_STICKY
+    }
+
+    private fun startForegroundNotification(withMediaProjection: Boolean) {
+        val mgr = getSystemService(NotificationManager::class.java)
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "Floating AI Sound Orb",
+            NotificationManager.IMPORTANCE_LOW,
+        )
+        mgr.createNotificationChannel(channel)
+
+        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setContentTitle("Hey Chatbot Floating Orb")
+            .setContentText("Tap the floating orb to ask about the current screen or links")
+            .setOngoing(true)
+            .build()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val fgsType = if (withMediaProjection) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            }
+            startForeground(NOTIFICATION_ID, notification, fgsType)
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun attachFloatingOrb() {
+        windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayType,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = 40
+            y = 260
+        }
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        val orbButton = Button(this).apply {
+            text = "AI"
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#10B981"))
+                setStroke(4, Color.WHITE)
+            }
+            setPadding(24, 24, 24, 24)
+        }
+
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(24, 20, 24, 20)
+            background = GradientDrawable().apply {
+                cornerRadius = 24f
+                setColor(Color.parseColor("#0F172A"))
+                setStroke(2, Color.parseColor("#334155"))
+            }
+        }
+
+        val label = TextView(this).apply {
+            text = "Tap 'Grab Screen & Links' to analyze what is on screen."
+            setTextColor(Color.WHITE)
+            textSize = 13f
+        }
+        val linksBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        val grabBtn = Button(this).apply {
+            text = "Grab Screen & Get Links"
+            setOnClickListener { handleGrabScreenAndAnalyze() }
+        }
+        val closeBtn = Button(this).apply {
+            text = "Hide Floating Orb"
+            setOnClickListener { stopSelf() }
+        }
+
+        panel.addView(label)
+        panel.addView(grabBtn)
+        panel.addView(linksBox)
+        panel.addView(closeBtn)
+
+        container.addView(orbButton)
+        container.addView(panel)
+
+        var startX = 0
+        var startY = 0
+        var touchX = 0f
+        var touchY = 0f
+        var moved = false
+
+        orbButton.setOnTouchListener { _, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    startX = params.x
+                    startY = params.y
+                    touchX = event.rawX
+                    touchY = event.rawY
+                    moved = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (event.rawX - touchX).toInt()
+                    val dy = (event.rawY - touchY).toInt()
+                    if (kotlin.math.abs(dx) > 8 || kotlin.math.abs(dy) > 8) {
+                        moved = true
+                        params.x = startX + dx
+                        params.y = startY + dy
+                        windowManager.updateViewLayout(container, params)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!moved) {
+                        panel.visibility = if (panel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+
+        windowManager.addView(container, params)
+        rootOverlayView = container
+        expandedPanel = panel
+        statusLabel = label
+        linksContainer = linksBox
+    }
+
+    private fun handleGrabScreenAndAnalyze() {
+        val projection = mediaProjection
+        if (projection == null) {
+            statusLabel?.text = "Grant 'Screen Grab' permission in Hey Chatbot first."
+            return
+        }
+        val token = ephemeralToken
+        if (token.isNullOrBlank()) {
+            statusLabel?.text = "Connect WebSocket first so AWS issues a Gemini session token."
+            return
+        }
+
+        statusLabel?.text = "Capturing screen frame in memory..."
+        ioExecutor.execute {
+            val jpegBytes = captureSingleInMemoryJpeg(projection)
+            if (jpegBytes == null) {
+                mainHandler.post { statusLabel?.text = "Could not capture screen frame." }
+                return@execute
+            }
+            val result = ScreenGrabAnalyzer.analyzeScreenJpeg(
+                jpegBytes = jpegBytes,
+                question = "Explain this screen briefly and extract any meeting or coding links.",
+                bearerOrApiKey = token,
+            )
+            mainHandler.post {
+                statusLabel?.text = result.summary
+                renderTrustedLinks(result.trustedLinks)
+            }
+        }
+    }
+
+    private fun renderTrustedLinks(links: List<String>) {
+        val box = linksContainer ?: return
+        box.removeAllViews()
+        for (url in links) {
+            if (!AwsWebSocketClient.isTrustedMeetingOrMailUrl(url)) continue
+            val linkBtn = Button(this).apply {
+                text = "Open: $url"
+                setOnClickListener {
+                    startActivity(
+                        Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                    )
+                }
+            }
+            box.addView(linkBtn)
+        }
+    }
+
+    private fun captureSingleInMemoryJpeg(projection: MediaProjection): ByteArray? {
+        val metrics = resources.displayMetrics
+        val width = metrics.widthPixels.coerceAtLeast(720)
+        val height = metrics.heightPixels.coerceAtLeast(1280)
+        val density = metrics.densityDpi
+
+        val imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+        var virtualDisplay: VirtualDisplay? = null
+        return try {
+            virtualDisplay = projection.createVirtualDisplay(
+                "HeyChatbotScreenGrab",
+                width,
+                height,
+                density,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                imageReader.surface,
+                null,
+                null,
+            )
+            Thread.sleep(250)
+            val image = imageReader.acquireLatestImage() ?: return null
+            image.use { img ->
+                val plane = img.planes[0]
+                val buffer = plane.buffer
+                val pixelStride = plane.pixelStride
+                val rowStride = plane.rowStride
+                val rowPadding = rowStride - pixelStride * width
+                val fullBitmap = Bitmap.createBitmap(
+                    width + rowPadding / pixelStride,
+                    height,
+                    Bitmap.Config.ARGB_8888,
+                )
+                fullBitmap.copyPixelsFromBuffer(buffer)
+                val cropped = Bitmap.createBitmap(fullBitmap, 0, 0, width, height)
+                val scaled = Bitmap.createScaledBitmap(cropped, 1024, 576, true)
+                val baos = ByteArrayOutputStream()
+                scaled.compress(Bitmap.CompressFormat.JPEG, 65, baos)
+                fullBitmap.recycle()
+                cropped.recycle()
+                scaled.recycle()
+                baos.toByteArray()
+            }
+        } catch (_: Exception) {
+            null
+        } finally {
+            virtualDisplay?.release()
+            imageReader.close()
+        }
+    }
+
+    override fun onDestroy() {
+        rootOverlayView?.let { runCatching { windowManager.removeView(it) } }
+        mediaProjection?.stop()
+        ioExecutor.shutdownNow()
+        super.onDestroy()
+    }
+
+    companion object {
+        const val ACTION_STOP = "com.heychatbot.mobile.OVERLAY_STOP"
+        const val EXTRA_PROJECTION_RESULT_CODE = "extra_proj_result_code"
+        const val EXTRA_PROJECTION_DATA = "extra_proj_data"
+        const val EXTRA_GEMINI_TOKEN = "extra_gemini_token"
+        private const val CHANNEL_ID = "heychatbot_floating_orb"
+        private const val NOTIFICATION_ID = 4201
+    }
+}

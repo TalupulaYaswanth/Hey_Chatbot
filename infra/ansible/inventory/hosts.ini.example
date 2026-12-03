@@ -1,0 +1,10 @@
+[heychatbot_builders]
+# Replace <INSTANCE_ID> from `terraform output instance_id`
+# Replace <SSM_BUCKET> with an S3 bucket in ap-south-1 (e.g., SAM artifacts bucket) for SSM file transfers
+builder-ec2 ansible_host=<INSTANCE_ID>
+
+[heychatbot_builders:vars]
+ansible_connection=community.aws.aws_ssm
+ansible_aws_ssm_region=ap-south-1
+ansible_aws_ssm_bucket_name=<SSM_BUCKET>
+ansible_user=ubuntu

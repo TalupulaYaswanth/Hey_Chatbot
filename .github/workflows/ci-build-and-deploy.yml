@@ -52,6 +52,7 @@ jobs:
           pip install -r cloud-backend/src/ws_handler/requirements.txt
           pip install -r cloud-backend/src/gmail_triage/requirements.txt
           pip install -r cloud-backend/src/calendar_sync/requirements.txt
+          pip install -r cloud-backend/src/auth_handler/requirements.txt
           python -m unittest discover -s cloud-backend/tests -v
 
       - name: Test desktop-client core modules
@@ -115,6 +116,11 @@ jobs:
           name: HeyChatbot-Android-APK
           path: mobile-android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+      - name: Publish APK artifact summary
+        run: |
+          echo "### Android APK Built" >> "$GITHUB_STEP_SUMMARY"
+          echo "Download the installable APK artifact **HeyChatbot-Android-APK** (`app-debug.apk`) from the Artifacts section of this workflow run." >> "$GITHUB_STEP_SUMMARY"
 
   build-windows-exe:
     name: Test & Build Windows Laptop EXE

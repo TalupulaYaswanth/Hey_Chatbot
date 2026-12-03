@@ -549,10 +549,133 @@ Resources:
           MaximumEventAgeInSeconds: 300
           MaximumRetryAttempts: 2
 
+  # ---------------------------------------------------------------------------
+  # User Authentication & Profile API (/auth/*)
+  # ---------------------------------------------------------------------------
+  AuthHandlerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AWS::StackName}-auth-handler'
+      RetentionInDays: 30
+
+  AuthHandlerRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: least-privilege execution role for auth_handler.py
+        must:
+          - grant GetSecretValue only on WebSocketAuthTokenSecret and GoogleOauthClientSecret
+    Properties:
+      RoleName: !Sub '${AWS::StackName}-auth-handler-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: AuthHandlerLeastPrivilege
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: CloudWatchLogsWrite
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AWS::StackName}-auth-handler:*'
+              - Sid: DynamoDBStateAccess
+                Effect: Allow
+                Action:
+                  - dynamodb:PutItem
+                  - dynamodb:GetItem
+                  - dynamodb:Query
+                  - dynamodb:DeleteItem
+                Resource: !GetAtt HeyChatbotStateTable.Arn
+              - Sid: SecretsManagerReadAuthSecrets
+                Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                Resource:
+                  - !Ref WebSocketAuthTokenSecret
+                  - !Ref GoogleOauthClientSecret
+              - Sid: XRayTracing
+                Effect: Allow
+                Action:
+                  - xray:PutTraceSegments
+                  - xray:PutTelemetryRecords
+                Resource: '*'
+
+  AuthHandlerFunction:
+    Type: AWS::Serverless::Function
+    DependsOn: AuthHandlerLogGroup
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: manages signup/login/Google OAuth/password reset/profiles in HeyChatbotState
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-auth-handler'
+      CodeUri: src/auth_handler/
+      Handler: auth_handler.lambda_handler
+      Role: !GetAtt AuthHandlerRole.Arn
+      Timeout: 15
+      Environment:
+        Variables:
+          STATE_TABLE_NAME: !Ref HeyChatbotStateTable
+          WEBSOCKET_AUTH_TOKEN_SECRET_ARN: !Ref WebSocketAuthTokenSecret
+          GOOGLE_OAUTH_CLIENT_SECRET_ARN: !Ref GoogleOauthClientSecret
+      Events:
+        Signup:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref GmailHttpApi
+            Path: /auth/signup
+            Method: POST
+        Login:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref GmailHttpApi
+            Path: /auth/login
+            Method: POST
+        GoogleLogin:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref GmailHttpApi
+            Path: /auth/google
+            Method: POST
+        ResetRequest:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref GmailHttpApi
+            Path: /auth/reset-password/request
+            Method: POST
+        ResetConfirm:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref GmailHttpApi
+            Path: /auth/reset-password/confirm
+            Method: POST
+        ProfileGet:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref GmailHttpApi
+            Path: /auth/profile
+            Method: GET
+        ProfilePut:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref GmailHttpApi
+            Path: /auth/profile
+            Method: PUT
+
 Outputs:
   WebSocketUrl:
     Description: WSS endpoint URL for Hey Chatbot Windows desktop client
     Value: !Sub 'wss://${WebSocketApi}.execute-api.${AWS::Region}.amazonaws.com/${Environment}'
+
+  HttpApiBaseUrl:
+    Description: HTTPS base URL for Hey Chatbot auth and webhook endpoints
+    Value: !Sub 'https://${GmailHttpApi}.execute-api.${AWS::Region}.amazonaws.com/${Environment}'
 
   GmailWebhookUrl:
     Description: HTTPS POST endpoint for Gmail Pub/Sub webhook notifications
