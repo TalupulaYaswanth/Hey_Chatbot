@@ -27,7 +27,7 @@ from zoneinfo import ZoneInfo
 import cachecontrol
 import requests
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from google import genai
 from google.auth.transport import requests as google_requests
 from google.genai import types
@@ -323,7 +323,8 @@ def create_app(db_path: Path | None = None) -> FastAPI:
     app.state.store = store
     app.state.hub = hub
 
-    @app.get("/")
+    docs_dir = Path(__file__).resolve().parents[1] / "docs"
+
     @app.get("/health")
     async def health() -> dict[str, Any]:
         gemini_ready = bool(os.environ.get("GEMINI_API_KEY", "").strip())
@@ -344,6 +345,28 @@ def create_app(db_path: Path | None = None) -> FastAPI:
                 "gmailWebhook": "/gmail-webhook",
             },
         }
+
+    @app.get("/")
+    async def root(request: Request) -> Response:
+        index_file = docs_dir / "index.html"
+        accept = (request.headers.get("accept") or "").lower()
+        if index_file.is_file() and "application/json" not in accept:
+            return FileResponse(index_file, media_type="text/html")
+        return JSONResponse(await health())
+
+    @app.get("/styles.css")
+    async def frontend_css() -> Response:
+        css_file = docs_dir / "styles.css"
+        if not css_file.is_file():
+            raise HTTPException(status_code=404, detail="styles.css not found")
+        return FileResponse(css_file, media_type="text/css")
+
+    @app.get("/app.js")
+    async def frontend_js() -> Response:
+        js_file = docs_dir / "app.js"
+        if not js_file.is_file():
+            raise HTTPException(status_code=404, detail="app.js not found")
+        return FileResponse(js_file, media_type="application/javascript")
 
     @app.post("/auth/signup", status_code=201)
     async def signup(body: dict[str, Any]) -> dict[str, Any]:

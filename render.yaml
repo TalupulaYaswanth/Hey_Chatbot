@@ -3,9 +3,8 @@ services:
     name: hey-chatbot-backend
     runtime: python
     plan: free
-    rootDir: render-backend
-    buildCommand: pip install -r requirements.txt
-    startCommand: uvicorn app:app --host 0.0.0.0 --port $PORT
+    buildCommand: pip install -r render-backend/requirements.txt
+    startCommand: uvicorn app:app --app-dir render-backend --host 0.0.0.0 --port $PORT
     healthCheckPath: /health
     autoDeploy: true
     envVars:
@@ -21,3 +20,4 @@ services:
         sync: false
       - key: GOOGLE_OAUTH_CLIENT
         sync: false
+

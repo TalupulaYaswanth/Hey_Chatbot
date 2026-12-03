@@ -15,7 +15,7 @@ on:
         options: ["true", "false"]
 
 permissions:
-  contents: read
+  contents: write
   id-token: write
 
 env:
@@ -153,6 +153,34 @@ jobs:
           name: HeyChatbot-Windows-EXE
           path: desktop-client/dist/HeyChatbot.exe
           if-no-files-found: error
+
+  publish-release:
+    name: Publish Public APK & EXE Downloads
+    needs: [build-android-apk, build-windows-exe]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download APK & EXE build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+
+      - name: Upload assets to rolling GitHub Release (latest)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p dist-release
+          cp release-assets/HeyChatbot-Android-APK/app-debug.apk dist-release/HeyChatbot-Android.apk
+          cp release-assets/HeyChatbot-Windows-EXE/HeyChatbot.exe dist-release/HeyChatbot-Windows.exe
+          if gh release view latest --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload latest dist-release/HeyChatbot-Android.apk dist-release/HeyChatbot-Windows.exe --clobber --repo "${{ github.repository }}"
+          else
+            gh release create latest dist-release/HeyChatbot-Android.apk dist-release/HeyChatbot-Windows.exe \
+              --repo "${{ github.repository }}" \
+              --title "Hey Chatbot Latest Builds" \
+              --notes "Automated CI builds for Windows (.exe) and Android (.apk)." \
+              --latest
+          fi
 
   deploy-aws-and-ec2:
     name: Optional Future Deploy (AWS SAM & EC2)

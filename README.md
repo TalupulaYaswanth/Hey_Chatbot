@@ -4,6 +4,7 @@ Monorepo for **Hey Chatbot**, featuring a Render-ready FastAPI + WebSocket backe
 
 ## Repository Layout
 
+- [docs/](file:///d:/aws_project/aws_p1/docs/index.html) — Responsive web landing page & download portal (deployable directly via **GitHub Pages** `/docs`, Render, Netlify, or Vercel, and also served at `/` by `render-backend/`) with interactive Charts/Alarms/Sound-Orb preview and 1-click APK/EXE download buttons.
 - [render.yaml](file:///d:/aws_project/aws_p1/render.yaml) & [render-backend/](file:///d:/aws_project/aws_p1/render-backend/app.py) — Active Render Web Service (`FastAPI + Uvicorn`) serving `/health`, `/auth/*`, WebSockets (`/ws` and `/`), `/gmail-webhook`, and `/calendar/sync` over SQLite with zero AWS dependencies.
 - [cloud-backend/](file:///d:/aws_project/aws_p1/cloud-backend/template.yaml) & [bootstrap-ec2.sh](file:///d:/aws_project/aws_p1/bootstrap-ec2.sh) — Preserved AWS SAM Lambdas, DynamoDB, Secrets Manager, and EC2/Terraform/Ansible automation for future AWS deployment.
 - [desktop-client/](file:///d:/aws_project/aws_p1/desktop-client/main.py) — Windows system-tray client (`pystray`) with offline wake-word gate (`openWakeWord`), Gemini Live (`gemini-3.8-live`), Screen Mentor with privacy auto-pause (`mss` + `Pillow`), Windows Credential Manager (`keyring`), SQLite + APScheduler meeting auto-launcher, `winotify` toast alerts, and `Ctrl+Shift+M` Emergency Privacy Kill Switch.

@@ -49,6 +49,10 @@ class TestRenderBackend(unittest.TestCase):
         self.assertTrue(data["authConfigured"])
         self.assertTrue(data["geminiConfigured"])
 
+        web = self.client.get("/", headers={"Accept": "text/html"})
+        self.assertEqual(web.status_code, 200)
+        self.assertIn("Hey Chatbot", web.text)
+
     def test_signup_login_profile_and_password_reset(self) -> None:
         signup = self.client.post(
             "/auth/signup",
@@ -123,3 +127,4 @@ class TestRenderBackend(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
