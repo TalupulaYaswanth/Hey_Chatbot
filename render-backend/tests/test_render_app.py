@@ -160,7 +160,10 @@ class TestRenderBackend(unittest.TestCase):
     def test_google_oauth_accepts_web_mobile_and_desktop_client_ids(self) -> None:
         env = {
             "GOOGLE_OAUTH_CLIENT": json.dumps({"web": {"client_id": "web-client-1.apps.googleusercontent.com"}}),
-            "GOOGLE_OAUTH_CLIENT_MOBILE": "android-client-2.apps.googleusercontent.com",
+            "GOOGLE_OAUTH_CLIENT_MOBILE": (
+                "android-client-2.apps.googleusercontent.com,"
+                "android-client-2b.apps.googleusercontent.com"
+            ),
             "GOOGLE_OAUTH_CLIENT_DESKTOP": json.dumps({"installed": {"client_id": "win-client-3.apps.googleusercontent.com"}}),
             "GOOGLE_ALLOWED_CLIENT_IDS": "extra-client-4.apps.googleusercontent.com",
         }

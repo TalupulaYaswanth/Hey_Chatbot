@@ -71,7 +71,10 @@ def _unwrap_oauth_json(raw: str) -> dict[str, Any] | None:
     if not cleaned:
         return None
     if not cleaned.startswith("{"):
-        return {"client_id": cleaned}
+        parts = [p.strip() for p in cleaned.split(",") if p.strip()]
+        if not parts:
+            return None
+        return {"client_id": parts[0], "client_ids": parts}
     parsed = json.loads(cleaned)
     if not isinstance(parsed, dict):
         return None
