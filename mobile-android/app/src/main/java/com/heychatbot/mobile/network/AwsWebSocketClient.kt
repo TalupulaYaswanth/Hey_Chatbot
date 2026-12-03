@@ -1,8 +1,10 @@
 package com.heychatbot.mobile.network
 
 import android.os.Build
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -30,18 +32,33 @@ data class CalendarMeeting(
     val meetingUrl: String?,
 )
 
+data class AssistantAction(
+    val type: String,
+    val label: String,
+    val target: String,
+)
+
+data class AssistantChatResponse(
+    val reply: String,
+    val actions: List<AssistantAction> = emptyList(),
+    val error: String? = null,
+)
+
 /**
- * Connects Android client to AWS API Gateway WebSocket API using an HMAC-SHA256
- * signed bearer token and receives triage alerts, calendar updates, and
- * single-use Gemini Live ephemeral tokens.
+ * Connects Android client to Render / AWS WebSocket API using an HMAC-SHA256
+ * signed bearer token and receives triage alerts, calendar updates, AI replies,
+ * and single-use Gemini Live ephemeral tokens.
  */
 class AwsWebSocketClient(
     private val onStatusChange: (String) -> Unit,
     private val onTriageAlert: (TriageAlert) -> Unit,
     private val onCalendarSync: (List<CalendarMeeting>) -> Unit,
     private val onEphemeralGeminiToken: (String) -> Unit,
+    private val onAiReply: ((AssistantChatResponse) -> Unit)? = null,
 ) {
     private val httpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
         .pingInterval(240, TimeUnit.SECONDS)
         .build()
 
@@ -77,6 +94,56 @@ class AwsWebSocketClient(
 
     fun requestEphemeralGeminiToken() {
         webSocket?.send("""{"action":"get_gemini_token"}""")
+    }
+
+    fun sendAiPromptOverWs(prompt: String): Boolean {
+        val socket = webSocket ?: return false
+        val body = JSONObject().put("action", "ai_chat").put("prompt", prompt).toString()
+        return socket.send(body)
+    }
+
+    fun sendAiChat(backendHttpUrl: String, authToken: String, prompt: String): AssistantChatResponse {
+        val base = deriveHttpBaseUrl(backendHttpUrl)
+            ?: return AssistantChatResponse(
+                reply = "Set your Render backend URL (https://...) in Setup first.",
+                error = "Missing backend URL",
+            )
+        val bearer = if (authToken.contains(".")) {
+            authToken
+        } else if (authToken.isNotBlank()) {
+            createSignedBearerToken(authToken, subject = "android-${Build.MODEL}")
+        } else {
+            return AssistantChatResponse(
+                reply = "Sign in or set your Client Auth Token first.",
+                error = "Missing auth token",
+            )
+        }
+
+        val reqBody = JSONObject().put("prompt", prompt).toString()
+            .toRequestBody("application/json".toMediaType())
+        val req = Request.Builder()
+            .url("$base/ai/chat")
+            .addHeader("Authorization", "Bearer $bearer")
+            .post(reqBody)
+            .build()
+
+        return runCatching {
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                val json = runCatching { JSONObject(raw) }.getOrElse { JSONObject() }
+                if (!resp.isSuccessful) {
+                    val err = json.optString("error").ifBlank { "Server returned HTTP ${resp.code}" }
+                    AssistantChatResponse(reply = err, error = err)
+                } else {
+                    parseAiResponse(json)
+                }
+            }
+        }.getOrElse { err ->
+            AssistantChatResponse(
+                reply = "Could not reach Render AI server: ${err.message ?: "network error"}",
+                error = err.message ?: "network error",
+            )
+        }
     }
 
     fun disconnect() {
@@ -123,10 +190,51 @@ class AwsWebSocketClient(
                     onEphemeralGeminiToken(token)
                 }
             }
+            "ai_reply" -> {
+                onAiReply?.invoke(parseAiResponse(json))
+            }
         }
     }
 
+    private fun parseAiResponse(json: JSONObject): AssistantChatResponse {
+        val reply = json.optString("reply").ifBlank { "Ready to assist." }
+        val arr = json.optJSONArray("actions") ?: JSONArray()
+        val actions = buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val type = o.optString("type")
+                val label = o.optString("label").ifBlank { type }
+                val target = o.optString("target")
+                if (type.isNotBlank()) {
+                    add(AssistantAction(type = type, label = label, target = target))
+                }
+            }
+        }
+        return AssistantChatResponse(reply = reply, actions = actions)
+    }
+
     companion object {
+        fun deriveHttpBaseUrl(rawUrl: String?): String? {
+            val clean = rawUrl?.trim()?.trimEnd('/') ?: return null
+            if (clean.isBlank()) return null
+            return when {
+                clean.startsWith("https://", ignoreCase = true) -> clean.removeSuffix("/ws")
+                clean.startsWith("wss://", ignoreCase = true) ->
+                    "https://${clean.removePrefix("wss://").removeSuffix("/ws")}"
+                else -> null
+            }
+        }
+
+        fun deriveWsUrl(rawUrl: String?): String? {
+            val clean = rawUrl?.trim()?.trimEnd('/') ?: return null
+            if (clean.isBlank()) return null
+            return when {
+                clean.startsWith("wss://", ignoreCase = true) -> clean
+                clean.startsWith("https://", ignoreCase = true) ->
+                    "wss://${clean.removePrefix("https://")}/ws"
+                else -> null
+            }
+        }
         private val TRUSTED_HOSTS = setOf(
             "meet.google.com",
             "mail.google.com",

@@ -205,6 +205,20 @@ class TestRenderBackend(unittest.TestCase):
                 bad = self.client.post("/auth/google", json={"idToken": "fake-id-token"})
                 self.assertEqual(bad.status_code, 401)
 
+    def test_ai_chat_returns_structured_mobile_action_triggers(self) -> None:
+        token = issue_signed_token("mobile-user")
+        with patch.dict(os.environ, {"GEMINI_API_KEY": ""}, clear=False):
+            res = self.client.post(
+                "/ai/chat",
+                headers={"Authorization": f"Bearer {token}"},
+                json={"prompt": "Set an alarm and open Google Meet"},
+            )
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        types_returned = {a["type"] for a in body["actions"]}
+        self.assertIn("schedule_test_alarm", types_returned)
+        self.assertIn("open_url", types_returned)
+
 
 if __name__ == "__main__":
     unittest.main()

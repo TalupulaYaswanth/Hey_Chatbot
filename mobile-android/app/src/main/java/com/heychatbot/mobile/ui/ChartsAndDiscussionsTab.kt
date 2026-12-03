@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -42,7 +43,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.heychatbot.mobile.storage.DiscussionRecord
 import com.heychatbot.mobile.storage.DiscussionsStore
 
@@ -62,13 +66,22 @@ fun ChartsAndDiscussionsTab(
     var newNotes by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf("CODING_MENTOR") }
 
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    LazyColumn(
+        contentPadding = PaddingValues(bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         item {
-            Text("Discussions & Customizable Charts", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             Text(
-                "Stored locally: ${analytics.storageDir}",
+                "Discussions & Charts",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                "Local storage: ${analytics.storageDir}",
                 style = MaterialTheme.typography.labelSmall,
                 color = Color(0xFF94A3B8),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
 
@@ -81,14 +94,15 @@ fun ChartsAndDiscussionsTab(
             }
         }
 
-        // Chart Style Switcher
+        // Chart Style Switcher (scrollable on narrow screens)
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("both" to "Both Charts", "bar" to "7-Day Bar", "donut" to "Category Donut").forEach { (key, label) ->
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val options = listOf("both" to "Both Charts", "bar" to "7-Day Bar", "donut" to "Donut")
+                items(options) { (key, label) ->
                     FilterChip(
                         selected = chartStyle == key,
                         onClick = { chartStyle = key },
-                        label = { Text(label) },
+                        label = { Text(label, maxLines = 1) },
                     )
                 }
             }
@@ -216,7 +230,7 @@ private fun SevenDayBarChartCard(last7Days: Map<String, Int>, accent: Color) {
             Canvas(modifier = Modifier.fillMaxWidth().height(120.dp)) {
                 val count = entries.size.coerceAtLeast(1)
                 val slotW = size.width / count
-                val barW = slotW * 0.48f
+                val barW = slotW * 0.44f
                 entries.forEachIndexed { idx, (_, value) ->
                     val ratio = value.toFloat() / maxVal.toFloat()
                     val barH = (size.height - 16f) * ratio
@@ -231,13 +245,27 @@ private fun SevenDayBarChartCard(last7Days: Map<String, Int>, accent: Color) {
                 }
             }
             Spacer(modifier = Modifier.height(6.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Row(modifier = Modifier.fillMaxWidth()) {
                 entries.forEach { (dateStr, valCount) ->
-                    Text(
-                        "${dateStr.takeLast(5)}($valCount)",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFF94A3B8),
-                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            text = dateStr.takeLast(5),
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                            textAlign = TextAlign.Center,
+                            color = Color(0xFF94A3B8),
+                        )
+                        Text(
+                            text = "$valCount",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            color = if (valCount > 0) accent else Color(0xFF64748B),
+                        )
+                    }
                 }
             }
         }

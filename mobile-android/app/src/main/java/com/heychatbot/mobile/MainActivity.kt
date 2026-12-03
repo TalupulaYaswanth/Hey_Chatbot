@@ -17,6 +17,7 @@ import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -26,15 +27,21 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -45,6 +52,9 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -59,6 +69,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -91,10 +103,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.heychatbot.mobile.alarms.MeetingAlarmScheduler
+import com.heychatbot.mobile.network.AssistantAction
+import com.heychatbot.mobile.network.AssistantChatResponse
 import com.heychatbot.mobile.network.AwsWebSocketClient
 import com.heychatbot.mobile.network.CalendarMeeting
 import com.heychatbot.mobile.network.TriageAlert
@@ -137,6 +152,7 @@ class MainActivity : ComponentActivity() {
     private var projectionDataIntent: Intent? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         vault = SecureVault(this)
         authRepo = AuthRepository(vault)
@@ -146,7 +162,7 @@ class MainActivity : ComponentActivity() {
                 vault = vault,
                 authRepo = authRepo,
                 onLaunchTrustedUrl = { url -> openTrustedUrl(url) },
-                onConnectRequested = { url, token, onStatus, onAlert, onMeetings ->
+                onConnectRequested = { url, token, onStatus, onAlert, onMeetings, onAiReply ->
                     wsClient?.disconnect()
                     wsClient = AwsWebSocketClient(
                         onStatusChange = { status -> runOnUiThread { onStatus(status) } },
@@ -158,6 +174,7 @@ class MainActivity : ComponentActivity() {
                         onEphemeralGeminiToken = { ephemToken ->
                             latestEphemeralToken = ephemToken
                         },
+                        onAiReply = { reply -> runOnUiThread { onAiReply(reply) } },
                     )
                     wsClient?.connect(url, token)
                     wsClient?.requestEphemeralGeminiToken()
@@ -210,6 +227,7 @@ private fun HeyChatbotMobileRoot(
         onStatus: (String) -> Unit,
         onAlert: (TriageAlert) -> Unit,
         onMeetings: (List<CalendarMeeting>) -> Unit,
+        onAiReply: (AssistantChatResponse) -> Unit,
     ) -> Unit,
     onDisconnectRequested: () -> Unit,
     onScreenProjectionGranted: (Int, Intent?) -> Unit,
@@ -232,6 +250,7 @@ private fun HeyChatbotMobileRoot(
         Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             if (session == null) {
                 AuthGateScreen(
+                    vault = vault,
                     authRepo = authRepo,
                     onAuthenticated = { newSession -> session = newSession },
                 )
@@ -267,6 +286,7 @@ private fun HeyChatbotMobileRoot(
 
 @Composable
 private fun AuthGateScreen(
+    vault: SecureVault,
     authRepo: AuthRepository,
     onAuthenticated: (MobileUserSession) -> Unit,
 ) {
@@ -276,9 +296,27 @@ private fun AuthGateScreen(
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var resetCode by remember { mutableStateOf("") }
+    var serverUrl by remember { mutableStateOf(vault.getHttpApiUrl().orEmpty()) }
+    var showServerBox by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var infoMsg by remember { mutableStateOf<String?>(null) }
     var showGoogleDialog by remember { mutableStateOf(false) }
+
+    fun persistServerUrlIfPresent() {
+        val http = AwsWebSocketClient.deriveHttpBaseUrl(serverUrl)
+        if (http != null) {
+            vault.saveHttpApiUrl(http)
+            val ws = AwsWebSocketClient.deriveWsUrl(http)
+            if (ws != null && vault.getWsUrl().isNullOrBlank()) {
+                vault.saveUserConfig(
+                    wsUrl = ws,
+                    wsAuthToken = vault.getWsAuthToken().orEmpty(),
+                    googleClientId = vault.getGoogleClientId().orEmpty(),
+                    googleRefreshToken = vault.getGoogleRefreshToken().orEmpty(),
+                )
+            }
+        }
+    }
 
     if (showGoogleDialog) {
         var gEmail by remember { mutableStateOf("") }
@@ -323,44 +361,54 @@ private fun AuthGateScreen(
         )
     }
 
-    LazyColumn(
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .padding(22.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding(),
+        contentAlignment = Alignment.TopCenter,
     ) {
-        item {
-            Spacer(modifier = Modifier.height(14.dp))
-            Image(
-                painter = painterResource(id = R.drawable.ic_hey_chatbot_logo),
-                contentDescription = "Hey Chatbot Logo",
-                modifier = Modifier.size(88.dp),
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            Text("Hey Chatbot", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-            Text(
-                "Sign in to access your AI Co-Pilot, Alarms & Email Triage",
-                style = MaterialTheme.typography.bodySmall,
-                color = Color(0xFF94A3B8),
-            )
-        }
+        LazyColumn(
+            modifier = Modifier
+                .widthIn(max = 460.dp)
+                .fillMaxSize()
+                .padding(horizontal = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(vertical = 20.dp),
+        ) {
+            item {
+                Spacer(modifier = Modifier.height(8.dp))
+                Image(
+                    painter = painterResource(id = R.drawable.ic_hey_chatbot_logo),
+                    contentDescription = "Hey Chatbot Logo",
+                    modifier = Modifier.size(80.dp),
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text("Hey Chatbot", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    "Sign in to access your AI Co-Pilot, Alarms & Email Triage",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFF94A3B8),
+                )
+            }
 
-        item {
-            TabRow(selectedTabIndex = authTab, containerColor = Color(0xFF0F172A)) {
-                listOf("Sign In", "Create Account", "Reset Password").forEachIndexed { idx, label ->
-                    Tab(
-                        selected = authTab == idx,
-                        onClick = {
-                            authTab = idx
-                            errorMsg = null
-                            infoMsg = null
-                        },
-                        text = { Text(label, maxLines = 1) },
-                    )
+            item {
+                TabRow(selectedTabIndex = authTab, containerColor = Color(0xFF0F172A)) {
+                    listOf("Sign In", "Sign Up", "Reset").forEachIndexed { idx, label ->
+                        Tab(
+                            selected = authTab == idx,
+                            onClick = {
+                                authTab = idx
+                                errorMsg = null
+                                infoMsg = null
+                            },
+                            text = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        )
+                    }
                 }
             }
-        }
 
         if (errorMsg != null) {
             item {
@@ -405,6 +453,7 @@ private fun AuthGateScreen(
                             )
                             Button(
                                 onClick = {
+                                    persistServerUrlIfPresent()
                                     scope.launch {
                                         val res = withContext(Dispatchers.IO) { authRepo.login(email, password) }
                                         res.onSuccess(onAuthenticated).onFailure { errorMsg = it.message }
@@ -437,6 +486,7 @@ private fun AuthGateScreen(
                             )
                             Button(
                                 onClick = {
+                                    persistServerUrlIfPresent()
                                     scope.launch {
                                         val res = withContext(Dispatchers.IO) {
                                             authRepo.signup(userId, email, password)
@@ -507,8 +557,29 @@ private fun AuthGateScreen(
                     }
 
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    OutlinedButton(
+                        onClick = { showServerBox = !showServerBox },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(if (showServerBox) "Hide Render Server URL" else "Set Render Server URL (Optional)")
+                    }
+                    if (showServerBox) {
+                        OutlinedTextField(
+                            value = serverUrl,
+                            onValueChange = {
+                                serverUrl = it
+                                persistServerUrlIfPresent()
+                            },
+                            label = { Text("Render URL (https://...onrender.com)") },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                     Button(
-                        onClick = { showGoogleDialog = true },
+                        onClick = {
+                            persistServerUrlIfPresent()
+                            showGoogleDialog = true
+                        },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = Color.White,
                             contentColor = Color(0xFF0F172A),
@@ -521,6 +592,7 @@ private fun AuthGateScreen(
                 }
             }
         }
+    }
     }
 }
 
@@ -543,6 +615,7 @@ private fun AuthenticatedDrawerWorkspace(
         onStatus: (String) -> Unit,
         onAlert: (TriageAlert) -> Unit,
         onMeetings: (List<CalendarMeeting>) -> Unit,
+        onAiReply: (AssistantChatResponse) -> Unit,
     ) -> Unit,
     onDisconnectRequested: () -> Unit,
     onScreenProjectionGranted: (Int, Intent?) -> Unit,
@@ -614,7 +687,67 @@ private fun AuthenticatedDrawerWorkspace(
 
     val alerts = remember { mutableStateListOf<TriageAlert>() }
     val meetings = remember { mutableStateListOf<CalendarMeeting>() }
+    val chatFeed = remember {
+        mutableStateListOf(
+            ChatEntry(
+                isUser = false,
+                text = "Hi ${session.displayName}! Ask me to open Meet/Gmail, ring a wakeup alarm, start the Floating Sound Orb, or answer questions via your Render server.",
+                actions = listOf(
+                    AssistantAction("schedule_test_alarm", "Test Wakeup Alarm", "5"),
+                    AssistantAction("open_url", "Open Google Meet", "https://meet.google.com"),
+                ),
+            )
+        )
+    }
+    var assistantBusy by remember { mutableStateOf(false) }
     val discussionsStore = remember(context) { DiscussionsStore(context) }
+
+    fun executeAssistantAction(act: AssistantAction) {
+        when (act.type) {
+            "open_url" -> onLaunchTrustedUrl(act.target)
+            "schedule_test_alarm" -> MeetingAlarmScheduler.scheduleTestAlarm(context, 5)
+            "start_orb" -> if (overlayGranted) {
+                onStartFloatingOrb()
+            } else {
+                selectedSection = 4
+            }
+            "stop_orb" -> onStopFloatingOrb()
+            "open_tab" -> selectedSection = when (act.target) {
+                "charts" -> 2
+                "alarms" -> 3
+                "setup" -> 4
+                else -> 1
+            }
+        }
+    }
+
+    fun askServerAssistant(rawPrompt: String) {
+        val prompt = rawPrompt.trim()
+        if (prompt.isBlank() || assistantBusy) return
+        chatFeed.add(ChatEntry(isUser = true, text = prompt))
+        assistantBusy = true
+        scope.launch {
+            val httpBase = AwsWebSocketClient.deriveHttpBaseUrl(
+                vault.getHttpApiUrl() ?: vault.getWsUrl(),
+            ).orEmpty()
+            val authTok = vault.getSessionToken() ?: vault.getWsAuthToken().orEmpty()
+            val result = withContext(Dispatchers.IO) {
+                AwsWebSocketClient({}, {}, {}, {}).sendAiChat(httpBase, authTok, prompt)
+            }
+            assistantBusy = false
+            chatFeed.add(
+                ChatEntry(
+                    isUser = false,
+                    text = result.reply,
+                    actions = result.actions,
+                )
+            )
+            // Automatically trigger safe explicit non-destructive actions requested
+            result.actions.firstOrNull {
+                it.type in setOf("schedule_test_alarm", "start_orb", "open_tab")
+            }?.let { autoAct -> executeAssistantAction(autoAct) }
+        }
+    }
 
     ModalNavigationDrawer(
         drawerState = drawerState,
@@ -670,11 +803,12 @@ private fun AuthenticatedDrawerWorkspace(
                 Spacer(modifier = Modifier.height(6.dp))
 
                 val navItems = listOf(
-                    Triple(0, "Dashboard", Icons.Default.Home),
-                    Triple(4, "Discussions & Charts", Icons.Default.Info),
-                    Triple(1, "Permissions & Mail/Calendar", Icons.Default.Lock),
-                    Triple(2, "Alarms & Sound Orb", Icons.Default.Notifications),
-                    Triple(3, "Profile, Photo & Colors", Icons.Default.AccountCircle),
+                    Triple(0, "Home", Icons.Default.Home),
+                    Triple(1, "AI Assistant", Icons.Default.Search),
+                    Triple(2, "Charts & Discussions", Icons.Default.Info),
+                    Triple(3, "Alarms & Sound Orb", Icons.Default.Notifications),
+                    Triple(4, "Setup & Permissions", Icons.Default.Settings),
+                    Triple(5, "Profile, Photo & Colors", Icons.Default.AccountCircle),
                 )
                 navItems.forEach { (idx, label, icon) ->
                     NavigationDrawerItem(
@@ -733,7 +867,7 @@ private fun AuthenticatedDrawerWorkspace(
                         Box(
                             modifier = Modifier
                                 .padding(end = 12.dp)
-                                .clickable { selectedSection = 3 }
+                                .clickable { selectedSection = 5 }
                         ) {
                             CircularUserAvatar(
                                 avatarPath = avatarPath,
@@ -745,12 +879,40 @@ private fun AuthenticatedDrawerWorkspace(
                     },
                 )
             },
+            bottomBar = {
+                NavigationBar(
+                    containerColor = Color(0xFF0F172A),
+                    contentColor = Color.White,
+                ) {
+                    val bottomTabs = listOf(
+                        Triple(0, "Home", Icons.Default.Home),
+                        Triple(1, "AI", Icons.Default.Search),
+                        Triple(2, "Charts", Icons.Default.Info),
+                        Triple(3, "Alarms", Icons.Default.Notifications),
+                        Triple(4, "Setup", Icons.Default.Settings),
+                    )
+                    bottomTabs.forEach { (idx, label, icon) ->
+                        NavigationBarItem(
+                            selected = selectedSection == idx,
+                            onClick = { selectedSection = idx },
+                            icon = { Icon(icon, contentDescription = label) },
+                            label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        )
+                    }
+                }
+            },
         ) { innerPadding ->
-            Column(
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(innerPadding)
-                    .padding(14.dp),
+                    .padding(innerPadding),
+                contentAlignment = Alignment.TopCenter,
+            ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 560.dp)
+                    .fillMaxSize()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
             ) {
                 when (selectedSection) {
                     0 -> DashboardTab(
@@ -771,26 +933,70 @@ private fun AuthenticatedDrawerWorkspace(
                             }
                         },
                         onConnect = {
-                            if (!emergencyMuted && vault.isConfigured()) {
+                            val resolvedWs = vault.getWsUrl()?.takeIf { it.isNotBlank() }
+                                ?: AwsWebSocketClient.deriveWsUrl(vault.getHttpApiUrl())
+                            val resolvedTok = vault.getWsAuthToken()?.takeIf { it.isNotBlank() }
+                                ?: vault.getSessionToken()
+                            if (!emergencyMuted && !resolvedWs.isNullOrBlank() && !resolvedTok.isNullOrBlank()) {
                                 onConnectRequested(
-                                    vault.getWsUrl().orEmpty(),
-                                    vault.getWsAuthToken().orEmpty(),
+                                    resolvedWs,
+                                    resolvedTok,
                                     { status = it },
                                     { alerts.add(0, it) },
                                     { list ->
                                         meetings.clear()
                                         meetings.addAll(list)
                                     },
+                                    { reply ->
+                                        chatFeed.add(
+                                            ChatEntry(
+                                                isUser = false,
+                                                text = reply.reply,
+                                                actions = reply.actions,
+                                            )
+                                        )
+                                    },
                                 )
                             } else {
-                                selectedSection = 1
+                                selectedSection = 4
                             }
                         },
                         onDisconnect = onDisconnectRequested,
+                        onOpenAssistant = { selectedSection = 1 },
+                        onQuickAsk = { q ->
+                            selectedSection = 1
+                            askServerAssistant(q)
+                        },
                         onLaunchTrustedUrl = onLaunchTrustedUrl,
                     )
 
-                    1 -> PermissionsAndApiOptionTab(
+                    1 -> AssistantTab(
+                        primaryAccent = primaryAccent,
+                        chatFeed = chatFeed,
+                        busy = assistantBusy,
+                        onSendPrompt = ::askServerAssistant,
+                        onExecuteAction = ::executeAssistantAction,
+                    )
+
+                    2 -> ChartsAndDiscussionsTab(
+                        userId = session.userId,
+                        store = discussionsStore,
+                        primaryAccent = primaryAccent,
+                        syncedMeetingsCount = meetings.size,
+                    )
+
+                    3 -> ProfilesAndAlarmsTab(
+                        prefs = prefs,
+                        primaryAccent = primaryAccent,
+                        overlayGranted = overlayGranted,
+                        exactAlarmGranted = exactAlarmGranted,
+                        onUpdatePrefs = onPreferencesChanged,
+                        onTestAlarm = { MeetingAlarmScheduler.scheduleTestAlarm(context, 5) },
+                        onStartFloatingOrb = onStartFloatingOrb,
+                        onStopFloatingOrb = onStopFloatingOrb,
+                    )
+
+                    4 -> PermissionsAndApiOptionTab(
                         prefs = prefs,
                         vault = vault,
                         primaryAccent = primaryAccent,
@@ -836,18 +1042,7 @@ private fun AuthenticatedDrawerWorkspace(
                         },
                     )
 
-                    2 -> ProfilesAndAlarmsTab(
-                        prefs = prefs,
-                        primaryAccent = primaryAccent,
-                        overlayGranted = overlayGranted,
-                        exactAlarmGranted = exactAlarmGranted,
-                        onUpdatePrefs = onPreferencesChanged,
-                        onTestAlarm = { MeetingAlarmScheduler.scheduleTestAlarm(context, 5) },
-                        onStartFloatingOrb = onStartFloatingOrb,
-                        onStopFloatingOrb = onStopFloatingOrb,
-                    )
-
-                    3 -> ProfileCustomizeTab(
+                    5 -> ProfileCustomizeTab(
                         session = session,
                         prefs = prefs,
                         avatarPath = avatarPath,
@@ -861,14 +1056,8 @@ private fun AuthenticatedDrawerWorkspace(
                         },
                         onLoggedOut = onLoggedOut,
                     )
-
-                    4 -> ChartsAndDiscussionsTab(
-                        userId = session.userId,
-                        store = discussionsStore,
-                        primaryAccent = primaryAccent,
-                        syncedMeetingsCount = meetings.size,
-                    )
                 }
+            }
             }
         }
     }
@@ -914,6 +1103,12 @@ private fun CircularUserAvatar(
     }
 }
 
+private data class ChatEntry(
+    val isUser: Boolean,
+    val text: String,
+    val actions: List<AssistantAction> = emptyList(),
+)
+
 @Composable
 private fun DashboardTab(
     vault: SecureVault,
@@ -925,9 +1120,17 @@ private fun DashboardTab(
     onEmergencyMuteChanged: (Boolean) -> Unit,
     onConnect: () -> Unit,
     onDisconnect: () -> Unit,
+    onOpenAssistant: () -> Unit,
+    onQuickAsk: (String) -> Unit,
     onLaunchTrustedUrl: (String) -> Unit,
 ) {
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    var quickPrompt by remember { mutableStateOf("") }
+    val hasServer = !vault.getHttpApiUrl().isNullOrBlank() || !vault.getWsUrl().isNullOrBlank()
+
+    LazyColumn(
+        contentPadding = PaddingValues(bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -940,7 +1143,7 @@ private fun DashboardTab(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                         Text("Emergency Privacy Mic Mute", fontWeight = FontWeight.Bold)
                         Text("Status: $status", style = MaterialTheme.typography.bodySmall, color = primaryAccent)
                     }
@@ -949,16 +1152,75 @@ private fun DashboardTab(
             }
         }
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Button(
                     onClick = onConnect,
                     colors = ButtonDefaults.buttonColors(containerColor = primaryAccent),
                     shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f),
                 ) {
-                    Text(if (vault.isConfigured()) "Connect Co-Pilot" else "Setup Mail & Calendar")
+                    Text(
+                        if (hasServer) "Connect Server" else "Setup Server",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
-                OutlinedButton(onClick = onDisconnect, shape = RoundedCornerShape(12.dp)) {
-                    Text("Disconnect")
+                OutlinedButton(
+                    onClick = onDisconnect,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Disconnect", maxLines = 1)
+                }
+            }
+        }
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF0F172A)),
+                border = BorderStroke(1.dp, primaryAccent.copy(alpha = 0.5f)),
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Ask Render AI Assistant", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        OutlinedButton(onClick = onOpenAssistant, shape = RoundedCornerShape(8.dp)) {
+                            Text("Open Full Chat", maxLines = 1)
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = quickPrompt,
+                            onValueChange = { quickPrompt = it },
+                            placeholder = { Text("Ask to open Meet, set alarm, check orb...") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Button(
+                            onClick = {
+                                if (quickPrompt.isNotBlank()) {
+                                    val q = quickPrompt
+                                    quickPrompt = ""
+                                    onQuickAsk(q)
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = primaryAccent),
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = "Send")
+                        }
+                    }
                 }
             }
         }
@@ -1009,6 +1271,104 @@ private fun DashboardTab(
 }
 
 @Composable
+private fun AssistantTab(
+    primaryAccent: Color,
+    chatFeed: List<ChatEntry>,
+    busy: Boolean,
+    onSendPrompt: (String) -> Unit,
+    onExecuteAction: (AssistantAction) -> Unit,
+) {
+    var draft by remember { mutableStateOf("") }
+
+    Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val quickCmds = listOf(
+                "Ring wakeup alarm",
+                "Open Google Meet",
+                "Start Floating Orb",
+                "Open Gmail Inbox",
+                "View Charts",
+            )
+            items(quickCmds) { cmd ->
+                FilterChip(
+                    selected = false,
+                    onClick = { onSendPrompt(cmd) },
+                    label = { Text(cmd, maxLines = 1) },
+                )
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(vertical = 4.dp),
+        ) {
+            items(chatFeed) { entry ->
+                val bg = if (entry.isUser) Color(0xFF1E293B) else Color(0xFF0F172A)
+                val borderCol = if (entry.isUser) Color(0xFF334155) else primaryAccent.copy(alpha = 0.55f)
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = bg),
+                    border = BorderStroke(1.dp, borderCol),
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            if (entry.isUser) "You" else "Hey Chatbot (Server AI)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (entry.isUser) Color(0xFF94A3B8) else primaryAccent,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(entry.text, style = MaterialTheme.typography.bodyMedium)
+                        if (entry.actions.isNotEmpty()) {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(entry.actions) { act ->
+                                    Button(
+                                        onClick = { onExecuteAction(act) },
+                                        colors = ButtonDefaults.buttonColors(containerColor = primaryAccent),
+                                        shape = RoundedCornerShape(10.dp),
+                                    ) {
+                                        Text(act.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth().imePadding(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedTextField(
+                value = draft,
+                onValueChange = { draft = it },
+                placeholder = { Text(if (busy) "Waiting for server AI..." else "Message AI or trigger an action...") },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+            )
+            Button(
+                onClick = {
+                    val msg = draft.trim()
+                    if (msg.isNotEmpty()) {
+                        draft = ""
+                        onSendPrompt(msg)
+                    }
+                },
+                enabled = !busy,
+                colors = ButtonDefaults.buttonColors(containerColor = primaryAccent),
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                Text(if (busy) "..." else "Ask", fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
 private fun PermissionsAndApiOptionTab(
     prefs: UserAlarmPreferences,
     vault: SecureVault,
@@ -1034,7 +1394,10 @@ private fun PermissionsAndApiOptionTab(
     var wsToken by remember { mutableStateOf(vault.getWsAuthToken().orEmpty()) }
     var savedMsg by remember { mutableStateOf<String?>(null) }
 
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    LazyColumn(
+        contentPadding = PaddingValues(bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -1099,13 +1462,18 @@ private fun PermissionsAndApiOptionTab(
 
                     Button(
                         onClick = {
+                            val derivedWs = AwsWebSocketClient.deriveWsUrl(wsUrl) ?: wsUrl.trim()
+                            val derivedHttp = AwsWebSocketClient.deriveHttpBaseUrl(wsUrl)
+                            if (!derivedHttp.isNullOrBlank()) {
+                                vault.saveHttpApiUrl(derivedHttp)
+                            }
                             if (prefs.mailCalendarMode == "api_key") {
                                 vault.savePersonalMailCalendarApiKey(personalApiKey)
                             }
-                            if (wsUrl.isNotBlank() && wsToken.isNotBlank()) {
-                                vault.saveUserConfig(wsUrl, wsToken, googleClientId, googleRefreshToken)
+                            if (derivedWs.isNotBlank() && wsToken.isNotBlank()) {
+                                vault.saveUserConfig(derivedWs, wsToken, googleClientId, googleRefreshToken)
                             }
-                            savedMsg = "Saved ${prefs.mailCalendarMode} settings to Android Keystore."
+                            savedMsg = "Saved ${prefs.mailCalendarMode} settings (HTTP + WS synced)."
                         },
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp),
@@ -1154,27 +1522,33 @@ private fun ProfilesAndAlarmsTab(
     onStartFloatingOrb: () -> Unit,
     onStopFloatingOrb: () -> Unit,
 ) {
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    LazyColumn(
+        contentPadding = PaddingValues(bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         item {
-            Text("Active Profile", style = MaterialTheme.typography.titleMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("Internship & Placement", "Academic & Classes", "All Meetings").forEach { profile ->
+            Text("Active Profile", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Spacer(modifier = Modifier.height(6.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val profiles = listOf("Internship & Placement", "Academic & Classes", "All Meetings")
+                items(profiles) { profile ->
                     FilterChip(
                         selected = prefs.activeProfile == profile,
                         onClick = { onUpdatePrefs(prefs.copy(activeProfile = profile)) },
-                        label = { Text(profile) },
+                        label = { Text(profile, maxLines = 1) },
                     )
                 }
             }
         }
         item {
-            Text("Ring Alarm Before Meeting", style = MaterialTheme.typography.titleMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(1, 5, 10).forEach { mins ->
+            Text("Ring Alarm Before Meeting", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Spacer(modifier = Modifier.height(6.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(listOf(1, 5, 10)) { mins ->
                     FilterChip(
                         selected = prefs.alarmLeadMinutes == mins,
                         onClick = { onUpdatePrefs(prefs.copy(alarmLeadMinutes = mins)) },
-                        label = { Text("T - $mins min") },
+                        label = { Text("T - $mins min", maxLines = 1) },
                     )
                 }
             }
@@ -1191,7 +1565,10 @@ private fun ProfilesAndAlarmsTab(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Auto-open meeting page after alarm")
+                    Text(
+                        "Auto-open meeting page after alarm",
+                        modifier = Modifier.weight(1f).padding(end = 12.dp),
+                    )
                     Switch(
                         checked = prefs.autoOpenMeetingLink,
                         onCheckedChange = { onUpdatePrefs(prefs.copy(autoOpenMeetingLink = it)) },
@@ -1210,23 +1587,33 @@ private fun ProfilesAndAlarmsTab(
                     if (exactAlarmGranted) {
                         "Test 5s Sleep Alarm (Lock phone to verify)"
                     } else {
-                        "Allow 'Exact Alarms' in Permissions first"
-                    }
+                        "Allow 'Exact Alarms' in Setup first"
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Button(
                     onClick = onStartFloatingOrb,
                     enabled = overlayGranted,
                     colors = ButtonDefaults.buttonColors(containerColor = primaryAccent),
                     shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f),
                 ) {
-                    Text("Start Floating Sound Orb")
+                    Text("Start Floating Orb", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                OutlinedButton(onClick = onStopFloatingOrb, shape = RoundedCornerShape(12.dp)) {
-                    Text("Hide Orb")
+                OutlinedButton(
+                    onClick = onStopFloatingOrb,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Hide Orb", maxLines = 1)
                 }
             }
         }
@@ -1292,9 +1679,10 @@ private fun ProfileCustomizeTab(
         }
 
         item {
-            Text("Theme Accent Color", style = MaterialTheme.typography.titleMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                THEME_PALETTE.forEach { (label, hex) ->
+            Text("Theme Accent Color", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Spacer(modifier = Modifier.height(6.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(THEME_PALETTE) { (label, hex) ->
                     val swatchColor = parseAccentColor(hex)
                     FilterChip(
                         selected = accentHex.equals(hex, ignoreCase = true),
@@ -1302,7 +1690,7 @@ private fun ProfileCustomizeTab(
                             accentHex = hex
                             onProfileSaved(session, prefs.copy(accentColorHex = hex))
                         },
-                        label = { Text(label) },
+                        label = { Text(label, maxLines = 1) },
                         leadingIcon = {
                             Box(
                                 modifier = Modifier

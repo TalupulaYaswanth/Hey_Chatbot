@@ -20,6 +20,10 @@ _ALLOWED_MEETING_HOSTS = (
     "meet.google.com",
     "zoom.us",
     "teams.microsoft.com",
+    "mail.google.com",
+    "calendar.google.com",
+    "codeforces.com",
+    "leetcode.com",
 )
 
 _RE_OTP = re.compile(

@@ -110,4 +110,16 @@ class AwsWebSocketClientTest {
         assertEquals(1, analytics.byCategory["INTERNSHIP_URGENT"])
         assertEquals(2, analytics.last7Days["2026-12-03"])
     }
+
+    @Test
+    fun deriveHttpAndWsUrlsConvertCleanlyBetweenRenderSchemes() {
+        assertEquals(
+            "https://hey-chatbot-backend.onrender.com",
+            AwsWebSocketClient.deriveHttpBaseUrl("wss://hey-chatbot-backend.onrender.com/ws"),
+        )
+        assertEquals(
+            "wss://hey-chatbot-backend.onrender.com/ws",
+            AwsWebSocketClient.deriveWsUrl("https://hey-chatbot-backend.onrender.com/"),
+        )
+    }
 }

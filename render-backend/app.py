@@ -97,6 +97,17 @@ class EmailTriageResult(BaseModel):
     action_required: bool = False
 
 
+class AssistantAction(BaseModel):
+    type: str = Field(max_length=40)
+    label: str = Field(max_length=80)
+    target: str = Field(default="", max_length=300)
+
+
+class AssistantChatResult(BaseModel):
+    reply: str = Field(max_length=1500)
+    actions: list[AssistantAction] = Field(default_factory=list)
+
+
 class ConnectionHub:
     """Tracks connected desktop and mobile WebSocket sessions for live push."""
 
@@ -330,13 +341,76 @@ def _analyze_screen_payload(image_base64: str, question: str) -> dict[str, Any]:
     return {"summary": text[:1500], "trustedLinks": links}
 
 
+def _infer_assistant_actions(prompt: str, extra_text: str = "") -> list[dict[str, str]]:
+    lower = f"{prompt} {extra_text}".lower()
+    actions: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+
+    def _push(act_type: str, label: str, target: str = "") -> None:
+        key = (act_type, target)
+        if key not in seen:
+            seen.add(key)
+            actions.append({"type": act_type, "label": label, "target": target})
+
+    for raw_url in _RE_MEETING_URL.findall(f"{prompt} {extra_text}"):
+        safe = filter_trusted_meeting_url(raw_url)
+        if safe:
+            _push("open_url", f"Open {safe[:36]}", safe)
+
+    if any(w in lower for w in ("alarm", "wake", "ring", "reminder")):
+        _push("schedule_test_alarm", "Ring Wakeup Alarm (5s)", "5")
+    if any(w in lower for w in ("orb", "floating", "screen", "grab")):
+        _push("start_orb", "Start Floating Sound Orb", "")
+    if "meet" in lower and not any(a["type"] == "open_url" for a in actions):
+        _push("open_url", "Open Google Meet", "https://meet.google.com")
+    if any(w in lower for w in ("mail", "gmail", "email", "inbox")):
+        _push("open_url", "Open Gmail Inbox", "https://mail.google.com/mail/u/0/#inbox")
+    if "calendar" in lower:
+        _push("open_url", "Open Google Calendar", "https://calendar.google.com")
+    if any(w in lower for w in ("chart", "analytics", "discussion", "history")):
+        _push("open_tab", "View Charts & Discussions", "charts")
+    return actions[:4]
+
+
 def _chat_payload(prompt: str) -> dict[str, Any]:
-    client = _build_gemini_client("v1beta")
-    res = client.models.generate_content(
-        model=_FLASH_MODEL_NAME,
-        contents=prompt[:4000],
-    )
-    return {"reply": redact_sensitive_text(res.text or "")}
+    clean_actions: list[dict[str, str]] = []
+    try:
+        client = _build_gemini_client("v1beta")
+        sys_prompt = (
+            "You are Hey Chatbot, a concise Android & Desktop AI Co-Pilot. "
+            "Answer clearly in 1-3 short sentences and return actionable mobile triggers in `actions` "
+            "using only types: open_url (HTTPS meet.google.com, zoom.us, teams.microsoft.com, mail.google.com, "
+            "calendar.google.com, codeforces.com, leetcode.com), schedule_test_alarm, start_orb, open_tab.\n"
+            f"User request: {prompt[:3000]}"
+        )
+        res = client.models.generate_content(
+            model=_FLASH_MODEL_NAME,
+            contents=sys_prompt,
+            config=types.GenerateContentConfig(
+                response_mime_type="application/json",
+                response_schema=AssistantChatResult,
+                temperature=0.2,
+            ),
+        )
+        parsed = AssistantChatResult.model_validate_json(res.text)
+        reply = redact_sensitive_text(parsed.reply)[:1500]
+        for act in parsed.actions:
+            t = act.type.strip()
+            if t == "open_url":
+                safe = filter_trusted_meeting_url(act.target)
+                if safe:
+                    clean_actions.append({"type": "open_url", "label": act.label[:60], "target": safe})
+            elif t in ("schedule_test_alarm", "start_orb", "stop_orb", "open_tab", "save_discussion"):
+                clean_actions.append({"type": t, "label": act.label[:60], "target": act.target[:200]})
+    except Exception:
+        reply = (
+            "Assistant actions prepared locally for your request. "
+            "Tap any action button below (or set GEMINI_API_KEY on Render for full AI answers)."
+        )
+
+    if not clean_actions:
+        clean_actions = _infer_assistant_actions(prompt, reply)
+    return {"reply": reply or "Ready to assist.", "actions": clean_actions}
 
 
 def create_app(db_path: Path | None = None) -> FastAPI:
@@ -691,6 +765,13 @@ def create_app(db_path: Path | None = None) -> FastAPI:
                         await ws.send_text(json.dumps(token_payload))
                     except Exception as exc:
                         await ws.send_text(json.dumps({"action": "error", "message": str(exc)}))
+                elif action == "ai_chat":
+                    prompt = str((data or {}).get("prompt") or "").strip()
+                    if not prompt:
+                        await ws.send_text(json.dumps({"action": "error", "message": "prompt is required"}))
+                    else:
+                        chat_res = await asyncio.to_thread(_chat_payload, prompt)
+                        await ws.send_text(json.dumps({"action": "ai_reply", **chat_res}))
                 else:
                     await ws.send_text(json.dumps({"action": "ack", "receivedAction": action}))
         except WebSocketDisconnect:

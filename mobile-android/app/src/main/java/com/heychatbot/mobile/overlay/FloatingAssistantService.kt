@@ -27,9 +27,13 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
+import com.heychatbot.mobile.alarms.MeetingAlarmScheduler
+import com.heychatbot.mobile.network.AssistantAction
 import com.heychatbot.mobile.network.AwsWebSocketClient
 import com.heychatbot.mobile.security.SecureVault
 import java.io.ByteArrayOutputStream
@@ -142,6 +146,7 @@ class FloatingAssistantService : Service() {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
+        val panelWidth = (resources.displayMetrics.widthPixels * 0.90f).toInt().coerceAtLeast(620)
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -149,62 +154,127 @@ class FloatingAssistantService : Service() {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT,
         ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = 40
-            y = 260
+            // Anchor at the base of the screen (bottom-right) so it never blocks app headers
+            gravity = Gravity.BOTTOM or Gravity.END
+            x = 28
+            y = 140
         }
 
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            gravity = Gravity.END
         }
 
         val orbButton = Button(this).apply {
             text = "AI"
+            textSize = 14f
             setTextColor(Color.WHITE)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(Color.parseColor("#10B981"))
                 setStroke(4, Color.WHITE)
             }
-            setPadding(24, 24, 24, 24)
+            setPadding(26, 26, 26, 26)
         }
 
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
-            setPadding(24, 20, 24, 20)
+            layoutParams = LinearLayout.LayoutParams(panelWidth, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = 14
+            }
+            setPadding(28, 24, 28, 24)
             background = GradientDrawable().apply {
-                cornerRadius = 24f
+                cornerRadius = 28f
                 setColor(Color.parseColor("#0F172A"))
-                setStroke(2, Color.parseColor("#334155"))
+                setStroke(3, Color.parseColor("#10B981"))
             }
         }
 
+        val headerText = TextView(this).apply {
+            text = "Hey Chatbot • Quick Assistant"
+            setTextColor(Color.parseColor("#10B981"))
+            textSize = 15f
+            setPadding(0, 0, 0, 8)
+        }
+
         val label = TextView(this).apply {
-            text = "Tap 'Grab Screen & Links' to analyze what is on screen."
+            text = "Ask the server AI, trigger a wakeup alarm, or grab the current screen."
             setTextColor(Color.WHITE)
             textSize = 13f
+            setPadding(0, 0, 0, 12)
         }
+
+        val responseScroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+            addView(label)
+        }
+
+        val promptInput = EditText(this).apply {
+            hint = "Ask AI (e.g., open Meet, set alarm)..."
+            setHintTextColor(Color.parseColor("#94A3B8"))
+            setTextColor(Color.WHITE)
+            textSize = 13f
+            setPadding(20, 16, 20, 16)
+            background = GradientDrawable().apply {
+                cornerRadius = 16f
+                setColor(Color.parseColor("#162033"))
+                setStroke(2, Color.parseColor("#263449"))
+            }
+        }
+
         val linksBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            setPadding(0, 8, 0, 8)
+        }
+
+        val askAiBtn = Button(this).apply {
+            text = "Ask Server AI & Run Action"
+            setTextColor(Color.parseColor("#04120C"))
+            background = GradientDrawable().apply {
+                cornerRadius = 14f
+                setColor(Color.parseColor("#10B981"))
+            }
+            setOnClickListener {
+                val q = promptInput.text?.toString()?.trim().orEmpty()
+                handleAskServerAi(q.ifBlank { "Open Google Meet or check my alarms" })
+            }
         }
 
         val grabBtn = Button(this).apply {
-            text = "Grab Screen & Get Links"
+            text = "Grab Current Screen & Links"
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                cornerRadius = 14f
+                setColor(Color.parseColor("#1E293B"))
+            }
             setOnClickListener { handleGrabScreenAndAnalyze() }
         }
+
         val closeBtn = Button(this).apply {
-            text = "Hide Floating Orb"
+            text = "Hide Floating Assistant"
+            setTextColor(Color.parseColor("#94A3B8"))
+            background = GradientDrawable().apply {
+                cornerRadius = 14f
+                setColor(Color.parseColor("#0B1220"))
+            }
             setOnClickListener { stopSelf() }
         }
 
-        panel.addView(label)
+        panel.addView(headerText)
+        panel.addView(responseScroll)
+        panel.addView(promptInput)
+        panel.addView(askAiBtn)
         panel.addView(grabBtn)
         panel.addView(linksBox)
         panel.addView(closeBtn)
 
-        container.addView(orbButton)
+        // Dock panel above the orb at the base of the screen
         container.addView(panel)
+        container.addView(orbButton)
 
         var startX = 0
         var startY = 0
@@ -223,19 +293,26 @@ class FloatingAssistantService : Service() {
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = (event.rawX - touchX).toInt()
-                    val dy = (event.rawY - touchY).toInt()
+                    val dx = (touchX - event.rawX).toInt()
+                    val dy = (touchY - event.rawY).toInt()
                     if (kotlin.math.abs(dx) > 8 || kotlin.math.abs(dy) > 8) {
                         moved = true
-                        params.x = startX + dx
-                        params.y = startY + dy
+                        params.x = (startX + dx).coerceAtLeast(0)
+                        params.y = (startY + dy).coerceAtLeast(40)
                         windowManager.updateViewLayout(container, params)
                     }
                     true
                 }
                 MotionEvent.ACTION_UP -> {
                     if (!moved) {
-                        panel.visibility = if (panel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+                        val opening = panel.visibility != View.VISIBLE
+                        panel.visibility = if (opening) View.VISIBLE else View.GONE
+                        params.flags = if (opening) {
+                            params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+                        } else {
+                            params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        }
+                        windowManager.updateViewLayout(container, params)
                     }
                     true
                 }
@@ -248,6 +325,56 @@ class FloatingAssistantService : Service() {
         expandedPanel = panel
         statusLabel = label
         linksContainer = linksBox
+    }
+
+    private fun handleAskServerAi(question: String) {
+        val base = AwsWebSocketClient.deriveHttpBaseUrl(backendHttpUrl)
+        val rawAuth = backendAuthToken.orEmpty()
+        if (base.isNullOrBlank() || rawAuth.isBlank()) {
+            statusLabel?.text = "Save your Render Server URL and sign in first."
+            return
+        }
+        statusLabel?.text = "Asking Hey Chatbot on Render..."
+        ioExecutor.execute {
+            val helper = AwsWebSocketClient({}, {}, {}, {})
+            val resp = helper.sendAiChat(base, rawAuth, question)
+            mainHandler.post {
+                statusLabel?.text = resp.reply
+                renderAssistantActions(resp.actions)
+            }
+        }
+    }
+
+    private fun renderAssistantActions(actions: List<AssistantAction>) {
+        val box = linksContainer ?: return
+        box.removeAllViews()
+        for (act in actions) {
+            val btn = Button(this).apply {
+                text = act.label
+                setTextColor(Color.WHITE)
+                background = GradientDrawable().apply {
+                    cornerRadius = 12f
+                    setColor(Color.parseColor("#1D4ED8"))
+                }
+                setOnClickListener {
+                    when (act.type) {
+                        "open_url" -> if (AwsWebSocketClient.isTrustedMeetingOrMailUrl(act.target)) {
+                            startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(act.target)).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                            )
+                        }
+                        "schedule_test_alarm" -> {
+                            MeetingAlarmScheduler.scheduleTestAlarm(this@FloatingAssistantService, 5)
+                            statusLabel?.text = "Alarm scheduled to ring in 5 seconds."
+                        }
+                        "stop_orb" -> stopSelf()
+                    }
+                }
+            }
+            box.addView(btn)
+        }
     }
 
     private fun handleGrabScreenAndAnalyze() {
