@@ -88,11 +88,19 @@ jobs:
         run: |
           set -o pipefail
           if ! gradle --no-daemon testDebugUnitTest assembleDebug --stacktrace 2>&1 | tee gradle-build.log; then
-            ERR_TEXT=$(grep -n -E "^e: |FAILURE:|What went wrong:|Caused by:|Execution failed" gradle-build.log | head -n 30 | sed ':a;N;$!ba;s/%/%25/g;s/\r//g;s/\n/%0A/g')
-            if [ -z "$ERR_TEXT" ]; then
-              ERR_TEXT=$(tail -n 30 gradle-build.log | sed ':a;N;$!ba;s/%/%25/g;s/\r//g;s/\n/%0A/g')
+            CLEAN_ERRS=$(grep -E "^e: |FAILURE:|What went wrong:|Caused by:|Execution failed" gradle-build.log | sed 's|file:///home/runner/work/Hey_Chatbot/Hey_Chatbot/mobile-android/app/src/main/java/com/heychatbot/mobile/||g')
+            OTHER_ERRS=$(echo "$CLEAN_ERRS" | grep -v "MainActivity.kt:" | head -n 25 | sed ':a;N;$!ba;s/%/%25/g;s/\r//g;s/\n/%0A/g')
+            MAIN_ERRS=$(echo "$CLEAN_ERRS" | grep "MainActivity.kt:" | head -n 20 | sed ':a;N;$!ba;s/%/%25/g;s/\r//g;s/\n/%0A/g')
+            if [ -n "$OTHER_ERRS" ]; then
+              echo "::error title=Android Other Errors::$OTHER_ERRS"
             fi
-            echo "::error title=Android Gradle Failure::$ERR_TEXT"
+            if [ -n "$MAIN_ERRS" ]; then
+              echo "::error title=Android MainActivity Errors::$MAIN_ERRS"
+            fi
+            if [ -z "$OTHER_ERRS" ] && [ -z "$MAIN_ERRS" ]; then
+              ERR_TEXT=$(tail -n 30 gradle-build.log | sed ':a;N;$!ba;s/%/%25/g;s/\r//g;s/\n/%0A/g')
+              echo "::error title=Android Gradle Failure::$ERR_TEXT"
+            fi
             exit 1
           fi
 
