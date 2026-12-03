@@ -23,7 +23,7 @@ data class MobileUserSession(
 
 /**
  * Handles Signup, Login, Continue with Google, Reset Password, Profile Updates,
- * and Logout. Uses AWS /auth/* HTTP API when configured, and encrypted local
+ * and Logout. Uses AWS `/auth/` HTTP API endpoints when configured, and encrypted local
  * PBKDF2-SHA256 storage inside SecureVault (EncryptedSharedPreferences).
  */
 class AuthRepository(private val vault: SecureVault) {
