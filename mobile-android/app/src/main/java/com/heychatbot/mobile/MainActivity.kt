@@ -6,6 +6,8 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
@@ -16,8 +18,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -29,6 +36,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Home
@@ -52,6 +61,7 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -71,11 +81,16 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.heychatbot.mobile.alarms.MeetingAlarmScheduler
@@ -90,6 +105,24 @@ import com.heychatbot.mobile.security.UserAlarmPreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+
+private val THEME_PALETTE = listOf(
+    "Emerald" to "#10B981",
+    "Ocean" to "#38BDF8",
+    "Violet" to "#A855F7",
+    "Amber" to "#F59E0B",
+    "Rose" to "#F43F5E",
+)
+
+private fun parseAccentColor(hex: String): Color {
+    val clean = hex.trim().removePrefix("#")
+    if (clean.length != 6) return Color(0xFF10B981)
+    return runCatching {
+        Color(clean.toLong(16) or 0xFF000000L)
+    }.getOrDefault(Color(0xFF10B981))
+}
 
 class MainActivity : ComponentActivity() {
 
@@ -106,48 +139,36 @@ class MainActivity : ComponentActivity() {
         authRepo = AuthRepository(vault)
 
         setContent {
-            MaterialTheme(
-                colorScheme = darkColorScheme(
-                    primary = Color(0xFF10B981),
-                    secondary = Color(0xFF38BDF8),
-                    background = Color(0xFF0B1120),
-                    surface = Color(0xFF0F172A),
-                    surfaceVariant = Color(0xFF1E293B),
-                )
-            ) {
-                Surface(modifier = Modifier.fillMaxSize()) {
-                    HeyChatbotMobileRoot(
-                        vault = vault,
-                        authRepo = authRepo,
-                        onLaunchTrustedUrl = { url -> openTrustedUrl(url) },
-                        onConnectRequested = { url, token, onStatus, onAlert, onMeetings ->
-                            wsClient?.disconnect()
-                            wsClient = AwsWebSocketClient(
-                                onStatusChange = { status -> runOnUiThread { onStatus(status) } },
-                                onTriageAlert = { alert -> runOnUiThread { onAlert(alert) } },
-                                onCalendarSync = { meetings ->
-                                    MeetingAlarmScheduler.scheduleMeetings(applicationContext, meetings)
-                                    runOnUiThread { onMeetings(meetings) }
-                                },
-                                onEphemeralGeminiToken = { ephemToken ->
-                                    latestEphemeralToken = ephemToken
-                                },
-                            )
-                            wsClient?.connect(url, token)
-                            wsClient?.requestEphemeralGeminiToken()
+            HeyChatbotMobileRoot(
+                vault = vault,
+                authRepo = authRepo,
+                onLaunchTrustedUrl = { url -> openTrustedUrl(url) },
+                onConnectRequested = { url, token, onStatus, onAlert, onMeetings ->
+                    wsClient?.disconnect()
+                    wsClient = AwsWebSocketClient(
+                        onStatusChange = { status -> runOnUiThread { onStatus(status) } },
+                        onTriageAlert = { alert -> runOnUiThread { onAlert(alert) } },
+                        onCalendarSync = { meetings ->
+                            MeetingAlarmScheduler.scheduleMeetings(applicationContext, meetings)
+                            runOnUiThread { onMeetings(meetings) }
                         },
-                        onDisconnectRequested = { wsClient?.disconnect() },
-                        onScreenProjectionGranted = { code, data ->
-                            projectionResultCode = code
-                            projectionDataIntent = data
-                        },
-                        onStartFloatingOrb = { startFloatingOrbService() },
-                        onStopFloatingOrb = {
-                            stopService(Intent(this, FloatingAssistantService::class.java))
+                        onEphemeralGeminiToken = { ephemToken ->
+                            latestEphemeralToken = ephemToken
                         },
                     )
-                }
-            }
+                    wsClient?.connect(url, token)
+                    wsClient?.requestEphemeralGeminiToken()
+                },
+                onDisconnectRequested = { wsClient?.disconnect() },
+                onScreenProjectionGranted = { code, data ->
+                    projectionResultCode = code
+                    projectionDataIntent = data
+                },
+                onStartFloatingOrb = { startFloatingOrbService() },
+                onStopFloatingOrb = {
+                    stopService(Intent(this, FloatingAssistantService::class.java))
+                },
+            )
         }
     }
 
@@ -189,31 +210,51 @@ private fun HeyChatbotMobileRoot(
     onStopFloatingOrb: () -> Unit,
 ) {
     var session by remember { mutableStateOf(authRepo.currentSession()) }
+    var prefs by remember { mutableStateOf(vault.getPreferences()) }
+    val primaryAccent = parseAccentColor(prefs.accentColorHex)
 
-    if (session == null) {
-        AuthGateScreen(
-            authRepo = authRepo,
-            onAuthenticated = { newSession -> session = newSession },
+    MaterialTheme(
+        colorScheme = darkColorScheme(
+            primary = primaryAccent,
+            secondary = Color(0xFF38BDF8),
+            background = Color(0xFF070B14),
+            surface = Color(0xFF0F172A),
+            surfaceVariant = Color(0xFF162033),
         )
-    } else {
-        AuthenticatedDrawerWorkspace(
-            session = session!!,
-            vault = vault,
-            authRepo = authRepo,
-            onSessionUpdated = { updated -> session = updated },
-            onLoggedOut = {
-                onDisconnectRequested()
-                onStopFloatingOrb()
-                authRepo.logout()
-                session = null
-            },
-            onLaunchTrustedUrl = onLaunchTrustedUrl,
-            onConnectRequested = onConnectRequested,
-            onDisconnectRequested = onDisconnectRequested,
-            onScreenProjectionGranted = onScreenProjectionGranted,
-            onStartFloatingOrb = onStartFloatingOrb,
-            onStopFloatingOrb = onStopFloatingOrb,
-        )
+    ) {
+        Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            if (session == null) {
+                AuthGateScreen(
+                    authRepo = authRepo,
+                    onAuthenticated = { newSession -> session = newSession },
+                )
+            } else {
+                AuthenticatedDrawerWorkspace(
+                    session = session!!,
+                    prefs = prefs,
+                    primaryAccent = primaryAccent,
+                    vault = vault,
+                    authRepo = authRepo,
+                    onPreferencesChanged = { updated ->
+                        prefs = updated
+                        vault.savePreferences(updated)
+                    },
+                    onSessionUpdated = { updated -> session = updated },
+                    onLoggedOut = {
+                        onDisconnectRequested()
+                        onStopFloatingOrb()
+                        authRepo.logout()
+                        session = null
+                    },
+                    onLaunchTrustedUrl = onLaunchTrustedUrl,
+                    onConnectRequested = onConnectRequested,
+                    onDisconnectRequested = onDisconnectRequested,
+                    onScreenProjectionGranted = onScreenProjectionGranted,
+                    onStartFloatingOrb = onStartFloatingOrb,
+                    onStopFloatingOrb = onStopFloatingOrb,
+                )
+            }
+        }
     }
 }
 
@@ -223,7 +264,7 @@ private fun AuthGateScreen(
     onAuthenticated: (MobileUserSession) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var authTab by remember { mutableIntStateOf(0) } // 0=Login, 1=Signup, 2=Reset
+    var authTab by remember { mutableIntStateOf(0) }
     var userId by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -258,9 +299,7 @@ private fun AuthGateScreen(
             confirmButton = {
                 Button(onClick = {
                     scope.launch {
-                        val res = withContext(Dispatchers.IO) {
-                            authRepo.continueWithGoogle(gEmail, gName)
-                        }
+                        val res = withContext(Dispatchers.IO) { authRepo.continueWithGoogle(gEmail, gName) }
                         res.onSuccess {
                             showGoogleDialog = false
                             onAuthenticated(it)
@@ -280,24 +319,28 @@ private fun AuthGateScreen(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .padding(20.dp),
+            .padding(22.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(14.dp))
             Image(
                 painter = painterResource(id = R.drawable.ic_hey_chatbot_logo),
                 contentDescription = "Hey Chatbot Logo",
-                modifier = Modifier.size(84.dp),
+                modifier = Modifier.size(88.dp),
             )
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(10.dp))
             Text("Hey Chatbot", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-            Text("Hybrid AI Co-Pilot & Sleep-Proof Meeting Assistant", style = MaterialTheme.typography.bodySmall)
+            Text(
+                "Sign in to access your AI Co-Pilot, Alarms & Email Triage",
+                style = MaterialTheme.typography.bodySmall,
+                color = Color(0xFF94A3B8),
+            )
         }
 
         item {
-            TabRow(selectedTabIndex = authTab) {
+            TabRow(selectedTabIndex = authTab, containerColor = Color(0xFF0F172A)) {
                 listOf("Sign In", "Create Account", "Reset Password").forEachIndexed { idx, label ->
                     Tab(
                         selected = authTab == idx,
@@ -328,9 +371,14 @@ private fun AuthGateScreen(
         }
 
         item {
-            Card(modifier = Modifier.fillMaxWidth()) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF0F172A)),
+                border = BorderStroke(1.dp, Color(0xFF263449)),
+            ) {
                 Column(
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier.padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     when (authTab) {
@@ -356,7 +404,8 @@ private fun AuthGateScreen(
                                     }
                                 },
                                 modifier = Modifier.fillMaxWidth(),
-                            ) { Text("Sign In") }
+                                shape = RoundedCornerShape(12.dp),
+                            ) { Text("Sign In", fontWeight = FontWeight.Bold) }
                         }
 
                         1 -> {
@@ -389,7 +438,8 @@ private fun AuthGateScreen(
                                     }
                                 },
                                 modifier = Modifier.fillMaxWidth(),
-                            ) { Text("Create Account") }
+                                shape = RoundedCornerShape(12.dp),
+                            ) { Text("Create Account", fontWeight = FontWeight.Bold) }
                         }
 
                         2 -> {
@@ -444,7 +494,8 @@ private fun AuthGateScreen(
                                     }
                                 },
                                 modifier = Modifier.fillMaxWidth(),
-                            ) { Text("Reset Password") }
+                                shape = RoundedCornerShape(12.dp),
+                            ) { Text("Reset Password", fontWeight = FontWeight.Bold) }
                         }
                     }
 
@@ -455,6 +506,7 @@ private fun AuthGateScreen(
                             containerColor = Color.White,
                             contentColor = Color(0xFF0F172A),
                         ),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text("G   Continue with Google", fontWeight = FontWeight.Bold)
@@ -470,8 +522,11 @@ private fun AuthGateScreen(
 @Composable
 private fun AuthenticatedDrawerWorkspace(
     session: MobileUserSession,
+    prefs: UserAlarmPreferences,
+    primaryAccent: Color,
     vault: SecureVault,
     authRepo: AuthRepository,
+    onPreferencesChanged: (UserAlarmPreferences) -> Unit,
     onSessionUpdated: (MobileUserSession) -> Unit,
     onLoggedOut: () -> Unit,
     onLaunchTrustedUrl: (String) -> Unit,
@@ -490,10 +545,10 @@ private fun AuthenticatedDrawerWorkspace(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
-    var selectedSection by remember { mutableIntStateOf(0) } // 0=Dashboard, 1=Permissions, 2=Alarms/Orb, 3=Profile
+    var selectedSection by remember { mutableIntStateOf(0) }
     var status by remember { mutableStateOf("Idle") }
     var emergencyMuted by remember { mutableStateOf(false) }
-    var prefs by remember { mutableStateOf(vault.getPreferences()) }
+    var avatarPath by remember(session.userId) { mutableStateOf(vault.getAvatarPath(session.userId)) }
 
     var micGranted by remember {
         mutableStateOf(
@@ -538,6 +593,17 @@ private fun AuthenticatedDrawerWorkspace(
         screenGrabGranted = granted
         if (granted) onScreenProjectionGranted(res.resultCode, res.data)
     }
+    val avatarPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            val savedPath = saveAvatarToInternalStorage(context, session.userId, uri)
+            if (savedPath != null) {
+                vault.saveAvatarPath(session.userId, savedPath)
+                avatarPath = savedPath
+            }
+        }
+    }
 
     val alerts = remember { mutableStateListOf<TriageAlert>() }
     val meetings = remember { mutableStateListOf<CalendarMeeting>() }
@@ -545,45 +611,61 @@ private fun AuthenticatedDrawerWorkspace(
     ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
-            ModalDrawerSheet {
-                // Side Header with Logo, User ID, Email & Profile
+            ModalDrawerSheet(drawerContainerColor = Color(0xFF0F172A)) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Image(
                             painter = painterResource(id = R.drawable.ic_hey_chatbot_logo),
                             contentDescription = "Hey Chatbot Logo",
-                            modifier = Modifier.size(48.dp),
+                            modifier = Modifier.size(36.dp),
                         )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column {
-                            Text(
-                                session.displayName,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text("Hey Chatbot", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    }
+
+                    Card(
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF162033)),
+                        border = BorderStroke(1.dp, Color(0xFF263449)),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CircularUserAvatar(
+                                avatarPath = avatarPath,
+                                displayName = session.displayName,
+                                accentColor = primaryAccent,
+                                size = 48.dp,
                             )
-                            Text("@${session.userId}", color = Color(0xFF10B981), style = MaterialTheme.typography.bodySmall)
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column {
+                                Text(session.displayName, fontWeight = FontWeight.Bold)
+                                Text("@${session.userId}", color = primaryAccent, style = MaterialTheme.typography.bodySmall)
+                                Text(session.email, color = Color(0xFF94A3B8), style = MaterialTheme.typography.labelSmall)
+                            }
                         }
                     }
-                    Text(session.email, style = MaterialTheme.typography.bodySmall)
+
                     Text(
-                        "Profile: ${prefs.activeProfile}",
+                        "Profile: ${prefs.activeProfile} • ${if (prefs.mailCalendarMode == "api_key") "API Key Mode" else "Permissions Mode"}",
                         color = Color(0xFF38BDF8),
                         style = MaterialTheme.typography.labelMedium,
                     )
                 }
                 HorizontalDivider()
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(6.dp))
 
                 val navItems = listOf(
                     Triple(0, "Dashboard", Icons.Default.Home),
-                    Triple(1, "Permissions", Icons.Default.Lock),
+                    Triple(1, "Permissions & Mail/Calendar", Icons.Default.Lock),
                     Triple(2, "Alarms & Sound Orb", Icons.Default.Notifications),
-                    Triple(3, "Edit Profile & Accounts", Icons.Default.AccountCircle),
+                    Triple(3, "Profile, Photo & Colors", Icons.Default.AccountCircle),
                 )
                 navItems.forEach { (idx, label, icon) ->
                     NavigationDrawerItem(
@@ -605,6 +687,7 @@ private fun AuthenticatedDrawerWorkspace(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(16.dp),
+                    shape = RoundedCornerShape(12.dp),
                 ) {
                     Text("Logout (@${session.userId})")
                 }
@@ -621,12 +704,13 @@ private fun AuthenticatedDrawerWorkspace(
                                 contentDescription = null,
                                 modifier = Modifier.size(28.dp),
                             )
-                            Spacer(modifier = Modifier.width(8.dp))
+                            Spacer(modifier = Modifier.width(10.dp))
                             Column {
-                                Text("Hey Chatbot", style = MaterialTheme.typography.titleMedium)
+                                Text("Hey Chatbot", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                                 Text(
                                     "$status • ${prefs.activeProfile}",
                                     style = MaterialTheme.typography.labelSmall,
+                                    color = primaryAccent,
                                 )
                             }
                         }
@@ -634,6 +718,20 @@ private fun AuthenticatedDrawerWorkspace(
                     navigationIcon = {
                         IconButton(onClick = { scope.launch { drawerState.open() } }) {
                             Icon(Icons.Default.Menu, contentDescription = "Open side menu")
+                        }
+                    },
+                    actions = {
+                        Box(
+                            modifier = Modifier
+                                .padding(end = 12.dp)
+                                .clickable { selectedSection = 3 }
+                        ) {
+                            CircularUserAvatar(
+                                avatarPath = avatarPath,
+                                displayName = session.displayName,
+                                accentColor = primaryAccent,
+                                size = 34.dp,
+                            )
                         }
                     },
                 )
@@ -648,6 +746,7 @@ private fun AuthenticatedDrawerWorkspace(
                 when (selectedSection) {
                     0 -> DashboardTab(
                         vault = vault,
+                        primaryAccent = primaryAccent,
                         status = status,
                         emergencyMuted = emergencyMuted,
                         meetings = meetings,
@@ -675,25 +774,24 @@ private fun AuthenticatedDrawerWorkspace(
                                     },
                                 )
                             } else {
-                                selectedSection = 3
+                                selectedSection = 1
                             }
                         },
                         onDisconnect = onDisconnectRequested,
                         onLaunchTrustedUrl = onLaunchTrustedUrl,
                     )
 
-                    1 -> PermissionsTab(
+                    1 -> PermissionsAndApiOptionTab(
                         prefs = prefs,
+                        vault = vault,
+                        primaryAccent = primaryAccent,
                         micGranted = micGranted,
                         notifGranted = notifGranted,
                         exactAlarmGranted = exactAlarmGranted,
                         overlayGranted = overlayGranted,
                         batteryUnrestricted = batteryUnrestricted,
                         screenGrabGranted = screenGrabGranted,
-                        onUpdatePrefs = { updated ->
-                            prefs = updated
-                            vault.savePreferences(updated)
-                        },
+                        onUpdatePrefs = onPreferencesChanged,
                         onRequestMic = { micLauncher.launch(Manifest.permission.RECORD_AUDIO) },
                         onRequestNotif = {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -727,29 +825,29 @@ private fun AuthenticatedDrawerWorkspace(
                             val mgr = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
                             screenCaptureLauncher.launch(mgr.createScreenCaptureIntent())
                         },
-                        onOpenLogin = { selectedSection = 3 },
                     )
 
                     2 -> ProfilesAndAlarmsTab(
                         prefs = prefs,
+                        primaryAccent = primaryAccent,
                         overlayGranted = overlayGranted,
                         exactAlarmGranted = exactAlarmGranted,
-                        onUpdatePrefs = { updated ->
-                            prefs = updated
-                            vault.savePreferences(updated)
-                        },
+                        onUpdatePrefs = onPreferencesChanged,
                         onTestAlarm = { MeetingAlarmScheduler.scheduleTestAlarm(context, 5) },
                         onStartFloatingOrb = onStartFloatingOrb,
                         onStopFloatingOrb = onStopFloatingOrb,
                     )
 
-                    3 -> ProfileAndAccountsTab(
+                    3 -> ProfileCustomizeTab(
                         session = session,
                         prefs = prefs,
+                        avatarPath = avatarPath,
+                        primaryAccent = primaryAccent,
                         vault = vault,
                         authRepo = authRepo,
+                        onPickAvatar = { avatarPickerLauncher.launch("image/*") },
                         onProfileSaved = { newSession, newPrefs ->
-                            prefs = newPrefs
+                            onPreferencesChanged(newPrefs)
                             onSessionUpdated(newSession)
                         },
                         onLoggedOut = onLoggedOut,
@@ -761,8 +859,49 @@ private fun AuthenticatedDrawerWorkspace(
 }
 
 @Composable
+private fun CircularUserAvatar(
+    avatarPath: String?,
+    displayName: String,
+    accentColor: Color,
+    size: Dp,
+) {
+    val bmp: ImageBitmap? = remember(avatarPath) {
+        if (!avatarPath.isNullOrBlank() && File(avatarPath).isFile) {
+            BitmapFactory.decodeFile(avatarPath)?.asImageBitmap()
+        } else {
+            null
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(Color(0xFF1E293B))
+            .border(2.dp, accentColor, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (bmp != null) {
+            Image(
+                bitmap = bmp,
+                contentDescription = "Profile photo",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Text(
+                text = (displayName.trim().firstOrNull()?.uppercase() ?: "H"),
+                color = Color.White,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+    }
+}
+
+@Composable
 private fun DashboardTab(
     vault: SecureVault,
+    primaryAccent: Color,
     status: String,
     emergencyMuted: Boolean,
     meetings: List<CalendarMeeting>,
@@ -774,39 +913,53 @@ private fun DashboardTab(
 ) {
     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
-            Card(modifier = Modifier.fillMaxWidth()) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF162033)),
+                border = BorderStroke(1.dp, Color(0xFF263449)),
+            ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Emergency Privacy Mic Mute ($status)")
+                    Column {
+                        Text("Emergency Privacy Mic Mute", fontWeight = FontWeight.Bold)
+                        Text("Status: $status", style = MaterialTheme.typography.bodySmall, color = primaryAccent)
+                    }
                     Switch(checked = emergencyMuted, onCheckedChange = onEmergencyMuteChanged)
                 }
             }
         }
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(
                     onClick = onConnect,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
+                    colors = ButtonDefaults.buttonColors(containerColor = primaryAccent),
+                    shape = RoundedCornerShape(12.dp),
                 ) {
-                    Text(if (vault.isConfigured()) "Connect" else "Connect Email & Calendar")
+                    Text(if (vault.isConfigured()) "Connect Co-Pilot" else "Setup Mail & Calendar")
                 }
-                OutlinedButton(onClick = onDisconnect) {
+                OutlinedButton(onClick = onDisconnect, shape = RoundedCornerShape(12.dp)) {
                     Text("Disconnect")
                 }
             }
         }
         item { Text("Today's Meetings (Sleep-Wake Alarm Enabled)", style = MaterialTheme.typography.titleMedium) }
         items(meetings) { meeting ->
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(12.dp)) {
-                    Text(meeting.title, style = MaterialTheme.typography.titleSmall)
-                    Text(meeting.startIso, style = MaterialTheme.typography.bodySmall)
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF0F172A)),
+                border = BorderStroke(1.dp, Color(0xFF263449)),
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Text(meeting.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Text(meeting.startIso, style = MaterialTheme.typography.bodySmall, color = Color(0xFF94A3B8))
                     meeting.meetingUrl?.let { url ->
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Button(onClick = { onLaunchTrustedUrl(url) }) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Button(onClick = { onLaunchTrustedUrl(url) }, shape = RoundedCornerShape(10.dp)) {
                             Text("Join Trusted Meeting")
                         }
                     }
@@ -815,11 +968,16 @@ private fun DashboardTab(
         }
         item { Text("Email Triage Alerts", style = MaterialTheme.typography.titleMedium) }
         items(alerts) { alert ->
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(12.dp)) {
-                    Text(alert.category, style = MaterialTheme.typography.labelLarge)
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF0F172A)),
+                border = BorderStroke(1.dp, Color(0xFF263449)),
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Text(alert.category, style = MaterialTheme.typography.labelLarge, color = primaryAccent)
                     Text(alert.summary, style = MaterialTheme.typography.bodyMedium)
-                    Spacer(modifier = Modifier.height(6.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = { onLaunchTrustedUrl("https://mail.google.com/mail/u/0/#inbox") }) {
                             Text("Open Mail")
@@ -835,8 +993,10 @@ private fun DashboardTab(
 }
 
 @Composable
-private fun PermissionsTab(
+private fun PermissionsAndApiOptionTab(
     prefs: UserAlarmPreferences,
+    vault: SecureVault,
+    primaryAccent: Color,
     micGranted: Boolean,
     notifGranted: Boolean,
     exactAlarmGranted: Boolean,
@@ -850,45 +1010,127 @@ private fun PermissionsTab(
     onRequestBatteryUnrestricted: () -> Unit,
     onRequestOverlay: () -> Unit,
     onRequestScreenGrab: () -> Unit,
-    onOpenLogin: () -> Unit,
 ) {
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    var personalApiKey by remember { mutableStateOf(vault.getPersonalMailCalendarApiKey().orEmpty()) }
+    var googleClientId by remember { mutableStateOf(vault.getGoogleClientId().orEmpty()) }
+    var googleRefreshToken by remember { mutableStateOf(vault.getGoogleRefreshToken().orEmpty()) }
+    var wsUrl by remember { mutableStateOf(vault.getWsUrl().orEmpty()) }
+    var wsToken by remember { mutableStateOf(vault.getWsAuthToken().orEmpty()) }
+    var savedMsg by remember { mutableStateOf<String?>(null) }
+
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
-            Text(
-                "Grant or deny permissions below. Exact Alarms + Unrestricted Battery allow meetings to ring and open even when your phone sleeps after 1 minute.",
-                style = MaterialTheme.typography.bodySmall,
-            )
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF0F172A)),
+                border = BorderStroke(1.dp, Color(0xFF263449)),
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Mail & Calendar Connection Method", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(
+                            selected = prefs.mailCalendarMode == "permissions",
+                            onClick = { onUpdatePrefs(prefs.copy(mailCalendarMode = "permissions")) },
+                        )
+                        Text("Option 1: Grant Permissions (Google OAuth)")
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(
+                            selected = prefs.mailCalendarMode == "api_key",
+                            onClick = { onUpdatePrefs(prefs.copy(mailCalendarMode = "api_key")) },
+                        )
+                        Text("Option 2: Paste Personal API Key Instead")
+                    }
+
+                    OutlinedTextField(
+                        value = wsUrl,
+                        onValueChange = { wsUrl = it },
+                        label = { Text("Backend WebSocket URL (wss://...)") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = wsToken,
+                        onValueChange = { wsToken = it },
+                        label = { Text("Client Auth Token") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    if (prefs.mailCalendarMode == "api_key") {
+                        OutlinedTextField(
+                            value = personalApiKey,
+                            onValueChange = { personalApiKey = it },
+                            label = { Text("Paste Your Personal Mail/Calendar API Key") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else {
+                        OutlinedTextField(
+                            value = googleClientId,
+                            onValueChange = { googleClientId = it },
+                            label = { Text("Google OAuth Client ID") },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = googleRefreshToken,
+                            onValueChange = { googleRefreshToken = it },
+                            label = { Text("Google Email & Calendar Refresh Token") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+
+                    Button(
+                        onClick = {
+                            if (prefs.mailCalendarMode == "api_key") {
+                                vault.savePersonalMailCalendarApiKey(personalApiKey)
+                            }
+                            if (wsUrl.isNotBlank() && wsToken.isNotBlank()) {
+                                vault.saveUserConfig(wsUrl, wsToken, googleClientId, googleRefreshToken)
+                            }
+                            savedMsg = "Saved ${prefs.mailCalendarMode} settings to Android Keystore."
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                    ) { Text("Save Mail & Calendar Setup") }
+
+                    if (savedMsg != null) {
+                        Text(savedMsg!!, color = primaryAccent, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
         }
+
         item {
             PermissionToggleCard(
                 title = "Google Calendar Access",
-                description = "Sync today's meetings and schedule wake-up alarms",
+                description = "Allow Hey Chatbot to read meetings and trigger wake alarms",
                 allowed = prefs.calendarAllowed,
                 onToggle = { onUpdatePrefs(prefs.copy(calendarAllowed = it)) },
-                onConfigure = onOpenLogin,
             )
         }
         item {
             PermissionToggleCard(
-                title = "Gmail Email Triage Access",
-                description = "Read urgent email alerts and prepare reply drafts",
+                title = "Gmail Email Access",
+                description = "Allow urgent email triage and draft reply preparation",
                 allowed = prefs.emailAllowed,
                 onToggle = { onUpdatePrefs(prefs.copy(emailAllowed = it)) },
-                onConfigure = onOpenLogin,
             )
         }
-        item { PermissionActionCard("Microphone (Voice Live)", micGranted, onRequestMic) }
-        item { PermissionActionCard("Notifications (Alarm & Urgent Mail)", notifGranted, onRequestNotif) }
-        item { PermissionActionCard("Exact Alarms (Wake From Sleep)", exactAlarmGranted, onRequestExactAlarm) }
-        item { PermissionActionCard("Unrestricted Battery (Doze Bypass)", batteryUnrestricted, onRequestBatteryUnrestricted) }
-        item { PermissionActionCard("Floating Sound Orb (Display Over Apps)", overlayGranted, onRequestOverlay) }
-        item { PermissionActionCard("Screen Grab (Ask AI About Current Screen)", screenGrabGranted, onRequestScreenGrab) }
+        item { PermissionActionCard("Microphone (Voice Live)", micGranted, primaryAccent, onRequestMic) }
+        item { PermissionActionCard("Notifications (Alarms & Urgent Mail)", notifGranted, primaryAccent, onRequestNotif) }
+        item { PermissionActionCard("Exact Alarms (Ring Even in Sleep)", exactAlarmGranted, primaryAccent, onRequestExactAlarm) }
+        item { PermissionActionCard("Unrestricted Battery (Doze Bypass)", batteryUnrestricted, primaryAccent, onRequestBatteryUnrestricted) }
+        item { PermissionActionCard("Floating Sound Orb (Overlay)", overlayGranted, primaryAccent, onRequestOverlay) }
+        item { PermissionActionCard("Screen Grab (Ask AI About Screen)", screenGrabGranted, primaryAccent, onRequestScreenGrab) }
     }
 }
 
 @Composable
 private fun ProfilesAndAlarmsTab(
     prefs: UserAlarmPreferences,
+    primaryAccent: Color,
     overlayGranted: Boolean,
     exactAlarmGranted: Boolean,
     onUpdatePrefs: (UserAlarmPreferences) -> Unit,
@@ -922,9 +1164,14 @@ private fun ProfilesAndAlarmsTab(
             }
         }
         item {
-            Card(modifier = Modifier.fillMaxWidth()) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF0F172A)),
+                border = BorderStroke(1.dp, Color(0xFF263449)),
+            ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -941,6 +1188,7 @@ private fun ProfilesAndAlarmsTab(
                 onClick = onTestAlarm,
                 enabled = exactAlarmGranted,
                 modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
             ) {
                 Text(
                     if (exactAlarmGranted) {
@@ -952,15 +1200,16 @@ private fun ProfilesAndAlarmsTab(
             }
         }
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(
                     onClick = onStartFloatingOrb,
                     enabled = overlayGranted,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
+                    colors = ButtonDefaults.buttonColors(containerColor = primaryAccent),
+                    shape = RoundedCornerShape(12.dp),
                 ) {
                     Text("Start Floating Sound Orb")
                 }
-                OutlinedButton(onClick = onStopFloatingOrb) {
+                OutlinedButton(onClick = onStopFloatingOrb, shape = RoundedCornerShape(12.dp)) {
                     Text("Hide Orb")
                 }
             }
@@ -969,35 +1218,95 @@ private fun ProfilesAndAlarmsTab(
 }
 
 @Composable
-private fun ProfileAndAccountsTab(
+private fun ProfileCustomizeTab(
     session: MobileUserSession,
     prefs: UserAlarmPreferences,
+    avatarPath: String?,
+    primaryAccent: Color,
     vault: SecureVault,
     authRepo: AuthRepository,
+    onPickAvatar: () -> Unit,
     onProfileSaved: (MobileUserSession, UserAlarmPreferences) -> Unit,
     onLoggedOut: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var displayName by remember { mutableStateOf(session.displayName) }
     var activeProfile by remember { mutableStateOf(prefs.activeProfile) }
+    var accentHex by remember { mutableStateOf(prefs.accentColorHex) }
     var httpApiUrl by remember { mutableStateOf(vault.getHttpApiUrl().orEmpty()) }
-    var wsUrl by remember { mutableStateOf(vault.getWsUrl().orEmpty()) }
-    var wsToken by remember { mutableStateOf(vault.getWsAuthToken().orEmpty()) }
-    var googleClientId by remember { mutableStateOf(vault.getGoogleClientId().orEmpty()) }
-    var googleRefreshToken by remember { mutableStateOf(vault.getGoogleRefreshToken().orEmpty()) }
     var message by remember { mutableStateOf<String?>(null) }
 
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
-            Text("Edit Profile & Email/Calendar Connection", style = MaterialTheme.typography.titleMedium)
-            Text("User ID: @${session.userId} | Email: ${session.email}", style = MaterialTheme.typography.bodySmall)
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF0F172A)),
+                border = BorderStroke(1.dp, Color(0xFF263449)),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CircularUserAvatar(
+                        avatarPath = avatarPath,
+                        displayName = displayName,
+                        accentColor = primaryAccent,
+                        size = 64.dp,
+                    )
+                    Spacer(modifier = Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(displayName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text("@${session.userId} • ${session.email}", style = MaterialTheme.typography.bodySmall, color = Color(0xFF94A3B8))
+                        Spacer(modifier = Modifier.height(6.dp))
+                        OutlinedButton(onClick = onPickAvatar, shape = RoundedCornerShape(10.dp)) {
+                            Text("Choose Profile Image")
+                        }
+                    }
+                }
+            }
         }
+
         if (message != null) {
             item {
                 Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF064E3B))) {
                     Text(message!!, modifier = Modifier.padding(10.dp), color = Color.White)
                 }
             }
+        }
+
+        item {
+            Text("Theme Accent Color", style = MaterialTheme.typography.titleMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                THEME_PALETTE.forEach { (label, hex) ->
+                    val swatchColor = parseAccentColor(hex)
+                    FilterChip(
+                        selected = accentHex.equals(hex, ignoreCase = true),
+                        onClick = {
+                            accentHex = hex
+                            onProfileSaved(session, prefs.copy(accentColorHex = hex))
+                        },
+                        label = { Text(label) },
+                        leadingIcon = {
+                            Box(
+                                modifier = Modifier
+                                    .size(12.dp)
+                                    .clip(CircleShape)
+                                    .background(swatchColor)
+                            )
+                        },
+                    )
+                }
+            }
+        }
+
+        item {
+            OutlinedTextField(
+                value = accentHex,
+                onValueChange = { accentHex = it },
+                label = { Text("Custom Theme Hex (#RRGGBB)") },
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
         item {
             OutlinedTextField(
@@ -1024,55 +1333,24 @@ private fun ProfileAndAccountsTab(
             )
         }
         item {
-            OutlinedTextField(
-                value = wsUrl,
-                onValueChange = { wsUrl = it },
-                label = { Text("Backend WebSocket URL (wss://...)") },
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        item {
-            OutlinedTextField(
-                value = wsToken,
-                onValueChange = { wsToken = it },
-                label = { Text("Client Auth Token") },
-                visualTransformation = PasswordVisualTransformation(),
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        item {
-            OutlinedTextField(
-                value = googleClientId,
-                onValueChange = { googleClientId = it },
-                label = { Text("Google OAuth Client ID") },
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        item {
-            OutlinedTextField(
-                value = googleRefreshToken,
-                onValueChange = { googleRefreshToken = it },
-                label = { Text("Google Email & Calendar Refresh Token") },
-                visualTransformation = PasswordVisualTransformation(),
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        item {
             Button(
                 onClick = {
                     scope.launch {
                         if (httpApiUrl.isNotBlank()) vault.saveHttpApiUrl(httpApiUrl)
-                        if (wsUrl.isNotBlank() && wsToken.isNotBlank() &&
-                            googleClientId.isNotBlank() && googleRefreshToken.isNotBlank()
-                        ) {
-                            vault.saveUserConfig(wsUrl, wsToken, googleClientId, googleRefreshToken)
+                        val validHex = if (Regex("^#[0-9A-Fa-f]{6}$").matches(accentHex.trim())) {
+                            accentHex.trim().uppercase()
+                        } else {
+                            prefs.accentColorHex
                         }
-                        val updatedPrefs = prefs.copy(activeProfile = activeProfile.ifBlank { prefs.activeProfile })
+                        val updatedPrefs = prefs.copy(
+                            activeProfile = activeProfile.ifBlank { prefs.activeProfile },
+                            accentColorHex = validHex,
+                        )
                         val res = withContext(Dispatchers.IO) {
                             authRepo.updateProfile(displayName, updatedPrefs)
                         }
                         res.onSuccess { newSess ->
-                            message = "Profile & accounts updated in Android Keystore."
+                            message = "Profile, photo & theme colors saved."
                             onProfileSaved(newSess, updatedPrefs)
                         }.onFailure { err ->
                             message = err.message
@@ -1080,12 +1358,14 @@ private fun ProfileAndAccountsTab(
                     }
                 },
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text("Update Profile & Save") }
+                shape = RoundedCornerShape(12.dp),
+            ) { Text("Save Profile & Theme Colors", fontWeight = FontWeight.Bold) }
         }
         item {
             OutlinedButton(
                 onClick = onLoggedOut,
                 modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
             ) { Text("Logout") }
         }
     }
@@ -1095,23 +1375,29 @@ private fun ProfileAndAccountsTab(
 private fun PermissionActionCard(
     title: String,
     granted: Boolean,
+    primaryAccent: Color,
     onAllowClick: () -> Unit,
 ) {
-    Card(modifier = Modifier.fillMaxWidth()) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF0F172A)),
+        border = BorderStroke(1.dp, Color(0xFF263449)),
+    ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleSmall)
+                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 Text(
                     if (granted) "Allowed" else "Not Allowed",
-                    color = if (granted) Color(0xFF10B981) else Color(0xFFF59E0B),
+                    color = if (granted) primaryAccent else Color(0xFFF59E0B),
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
-            OutlinedButton(onClick = onAllowClick) {
+            OutlinedButton(onClick = onAllowClick, shape = RoundedCornerShape(10.dp)) {
                 Text(if (granted) "Review" else "Allow")
             }
         }
@@ -1124,26 +1410,42 @@ private fun PermissionToggleCard(
     description: String,
     allowed: Boolean,
     onToggle: (Boolean) -> Unit,
-    onConfigure: () -> Unit,
 ) {
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(title, style = MaterialTheme.typography.titleSmall)
-                    Text(description, style = MaterialTheme.typography.bodySmall)
-                }
-                Switch(checked = allowed, onCheckedChange = onToggle)
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF0F172A)),
+        border = BorderStroke(1.dp, Color(0xFF263449)),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Text(description, style = MaterialTheme.typography.bodySmall, color = Color(0xFF94A3B8))
             }
-            OutlinedButton(onClick = onConfigure) {
-                Text("Connect Account")
-            }
+            Switch(checked = allowed, onCheckedChange = onToggle)
         }
     }
+}
+
+private fun saveAvatarToInternalStorage(context: Context, userId: String, uri: Uri): String? {
+    return runCatching {
+        val dir = File(context.filesDir, "avatars").apply { mkdirs() }
+        val outFile = File(dir, "$userId.jpg")
+        val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream)
+        } ?: return null
+        val scaled = Bitmap.createScaledBitmap(decoded, 256, 256, true)
+        FileOutputStream(outFile).use { fos ->
+            scaled.compress(Bitmap.CompressFormat.JPEG, 88, fos)
+        }
+        if (scaled !== decoded) scaled.recycle()
+        decoded.recycle()
+        outFile.absolutePath
+    }.getOrNull()
 }
 
 private fun isIgnoringBatteryOptimizations(context: Context): Boolean {

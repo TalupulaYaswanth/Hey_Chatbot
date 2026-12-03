@@ -46,6 +46,9 @@ class UserProfile:
     alarm_lead_minutes: int = 1
     auto_open_meeting_link: bool = True
     auth_provider: str = "password"
+    accent_color_hex: str = "#10B981"
+    avatar_path: str = ""
+    mail_calendar_mode: str = "permissions"
 
 
 class AuthClient:
@@ -74,11 +77,25 @@ class AuthClient:
                     active_profile TEXT NOT NULL,
                     alarm_lead_minutes INTEGER NOT NULL DEFAULT 1,
                     auto_open_meeting_link INTEGER NOT NULL DEFAULT 1,
+                    accent_color_hex TEXT NOT NULL DEFAULT '#10B981',
+                    avatar_path TEXT NOT NULL DEFAULT '',
+                    mail_calendar_mode TEXT NOT NULL DEFAULT 'permissions',
                     reset_code_hash TEXT,
                     reset_expires_at INTEGER DEFAULT 0
                 )
                 """
             )
+            # Safe schema migration for existing local DBs
+            cols = {
+                row[1]
+                for row in conn.execute("PRAGMA table_info(users)").fetchall()
+            }
+            if "accent_color_hex" not in cols:
+                conn.execute("ALTER TABLE users ADD COLUMN accent_color_hex TEXT NOT NULL DEFAULT '#10B981'")
+            if "avatar_path" not in cols:
+                conn.execute("ALTER TABLE users ADD COLUMN avatar_path TEXT NOT NULL DEFAULT ''")
+            if "mail_calendar_mode" not in cols:
+                conn.execute("ALTER TABLE users ADD COLUMN mail_calendar_mode TEXT NOT NULL DEFAULT 'permissions'")
             conn.commit()
 
     def _http_base_url(self) -> str | None:
@@ -135,6 +152,20 @@ class AuthClient:
         except ValueError:
             return False
 
+    @staticmethod
+    def _profile_from_api_dict(p: dict[str, Any]) -> UserProfile:
+        return UserProfile(
+            user_id=p["userId"],
+            email=p["email"],
+            display_name=p["displayName"],
+            active_profile=p["activeProfile"],
+            alarm_lead_minutes=int(p["alarmLeadMinutes"]),
+            auto_open_meeting_link=bool(p["autoOpenMeetingLink"]),
+            auth_provider=p.get("authProvider", "password"),
+            accent_color_hex=p.get("accentColorHex", "#10B981"),
+            mail_calendar_mode=p.get("mailCalendarMode", "permissions"),
+        )
+
     def _store_session(self, profile: UserProfile, session_token: str) -> None:
         self.vault.set_secret(KEY_USER_ID, profile.user_id)
         self.vault.set_secret(KEY_USER_EMAIL, profile.email)
@@ -152,7 +183,8 @@ class AuthClient:
             row = conn.execute(
                 """
                 SELECT user_id, email, display_name, active_profile,
-                       alarm_lead_minutes, auto_open_meeting_link, auth_provider
+                       alarm_lead_minutes, auto_open_meeting_link, auth_provider,
+                       accent_color_hex, avatar_path, mail_calendar_mode
                 FROM users WHERE user_id = ?
                 """,
                 (uid,),
@@ -166,6 +198,9 @@ class AuthClient:
                 alarm_lead_minutes=int(row[4]),
                 auto_open_meeting_link=bool(row[5]),
                 auth_provider=row[6],
+                accent_color_hex=row[7] or "#10B981",
+                avatar_path=row[8] or "",
+                mail_calendar_mode=row[9] or "permissions",
             )
         email = self.vault.get_secret(KEY_USER_EMAIL) or ""
         return UserProfile(user_id=uid, email=email, display_name=uid)
@@ -192,16 +227,7 @@ class AuthClient:
                     "displayName": clean_name,
                 },
             )
-            p = res["profile"]
-            profile = UserProfile(
-                user_id=p["userId"],
-                email=p["email"],
-                display_name=p["displayName"],
-                active_profile=p["activeProfile"],
-                alarm_lead_minutes=int(p["alarmLeadMinutes"]),
-                auto_open_meeting_link=bool(p["autoOpenMeetingLink"]),
-                auth_provider=p["authProvider"],
-            )
+            profile = self._profile_from_api_dict(res["profile"])
             self._upsert_local_profile(profile, self._hash_pw(password))
             self._store_session(profile, res["sessionToken"])
             return profile
@@ -231,16 +257,7 @@ class AuthClient:
 
         if self._http_base_url():
             res = self._http_json("POST", "/auth/login", {"identifier": ident, "password": password})
-            p = res["profile"]
-            profile = UserProfile(
-                user_id=p["userId"],
-                email=p["email"],
-                display_name=p["displayName"],
-                active_profile=p["activeProfile"],
-                alarm_lead_minutes=int(p["alarmLeadMinutes"]),
-                auto_open_meeting_link=bool(p["autoOpenMeetingLink"]),
-                auth_provider=p["authProvider"],
-            )
+            profile = self._profile_from_api_dict(res["profile"])
             self._upsert_local_profile(profile, self._hash_pw(password))
             self._store_session(profile, res["sessionToken"])
             return profile
@@ -249,7 +266,8 @@ class AuthClient:
             row = conn.execute(
                 """
                 SELECT user_id, email, display_name, password_hash, active_profile,
-                       alarm_lead_minutes, auto_open_meeting_link, auth_provider
+                       alarm_lead_minutes, auto_open_meeting_link, auth_provider,
+                       accent_color_hex, avatar_path, mail_calendar_mode
                 FROM users WHERE user_id = ? OR email = ?
                 """,
                 (ident, ident.lower()),
@@ -265,6 +283,9 @@ class AuthClient:
             alarm_lead_minutes=int(row[5]),
             auto_open_meeting_link=bool(row[6]),
             auth_provider=row[7],
+            accent_color_hex=row[8] or "#10B981",
+            avatar_path=row[9] or "",
+            mail_calendar_mode=row[10] or "permissions",
         )
         self._store_session(profile, f"local.{secrets.token_urlsafe(24)}")
         return profile
@@ -282,16 +303,7 @@ class AuthClient:
 
         if self._http_base_url() and id_token_str:
             res = self._http_json("POST", "/auth/google", {"idToken": id_token_str})
-            p = res["profile"]
-            profile = UserProfile(
-                user_id=p["userId"],
-                email=p["email"],
-                display_name=p["displayName"],
-                active_profile=p["activeProfile"],
-                alarm_lead_minutes=int(p["alarmLeadMinutes"]),
-                auto_open_meeting_link=bool(p["autoOpenMeetingLink"]),
-                auth_provider="google",
-            )
+            profile = self._profile_from_api_dict(res["profile"])
             self._upsert_local_profile(profile, None)
             self._store_session(profile, res["sessionToken"])
             return profile
@@ -300,7 +312,8 @@ class AuthClient:
             row = conn.execute(
                 """
                 SELECT user_id, email, display_name, active_profile,
-                       alarm_lead_minutes, auto_open_meeting_link
+                       alarm_lead_minutes, auto_open_meeting_link,
+                       accent_color_hex, avatar_path, mail_calendar_mode
                 FROM users WHERE email = ?
                 """,
                 (clean_email,),
@@ -314,6 +327,9 @@ class AuthClient:
                     alarm_lead_minutes=int(row[4]),
                     auto_open_meeting_link=bool(row[5]),
                     auth_provider="google",
+                    accent_color_hex=row[6] or "#10B981",
+                    avatar_path=row[7] or "",
+                    mail_calendar_mode=row[8] or "permissions",
                 )
             else:
                 base_id = re.sub(r"[^a-zA-Z0-9_.-]", "_", clean_email.split("@", 1)[0])[:24] or "user"
@@ -396,6 +412,8 @@ class AuthClient:
                         "activeProfile": profile.active_profile,
                         "alarmLeadMinutes": profile.alarm_lead_minutes,
                         "autoOpenMeetingLink": profile.auto_open_meeting_link,
+                        "accentColorHex": profile.accent_color_hex,
+                        "mailCalendarMode": profile.mail_calendar_mode,
                     },
                     bearer_token=token,
                 )
@@ -408,6 +426,9 @@ class AuthClient:
                     alarm_lead_minutes=int(p["alarmLeadMinutes"]),
                     auto_open_meeting_link=bool(p["autoOpenMeetingLink"]),
                     auth_provider=p.get("authProvider", profile.auth_provider),
+                    accent_color_hex=p.get("accentColorHex", profile.accent_color_hex),
+                    avatar_path=profile.avatar_path,
+                    mail_calendar_mode=p.get("mailCalendarMode", profile.mail_calendar_mode),
                 )
 
         with sqlite3.connect(self.db_path) as conn:
@@ -439,13 +460,17 @@ class AuthClient:
                 """
                 INSERT INTO users (
                     user_id, email, display_name, password_hash, auth_provider,
-                    active_profile, alarm_lead_minutes, auto_open_meeting_link
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    active_profile, alarm_lead_minutes, auto_open_meeting_link,
+                    accent_color_hex, avatar_path, mail_calendar_mode
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(user_id) DO UPDATE SET
                     display_name = excluded.display_name,
                     active_profile = excluded.active_profile,
                     alarm_lead_minutes = excluded.alarm_lead_minutes,
-                    auto_open_meeting_link = excluded.auto_open_meeting_link
+                    auto_open_meeting_link = excluded.auto_open_meeting_link,
+                    accent_color_hex = excluded.accent_color_hex,
+                    avatar_path = excluded.avatar_path,
+                    mail_calendar_mode = excluded.mail_calendar_mode
                 """,
                 (
                     profile.user_id,
@@ -456,6 +481,9 @@ class AuthClient:
                     profile.active_profile,
                     profile.alarm_lead_minutes,
                     1 if profile.auto_open_meeting_link else 0,
+                    profile.accent_color_hex,
+                    profile.avatar_path,
+                    profile.mail_calendar_mode,
                 ),
             )
             if own_conn:

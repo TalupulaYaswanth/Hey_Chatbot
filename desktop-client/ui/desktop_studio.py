@@ -1,24 +1,28 @@
 """Polished Laptop UI/UX for Hey Chatbot (Gravity AI / Siri-style Co-Pilot).
 
 Features:
-- Auth Gate: Login (Email/User ID + Password), Create Account (User ID, Email ID,
-  Password), Reset Password, and "Continue with Google" (passwordless Google flow).
-- Left Side Header Navigation: Custom Hey Chatbot logo, active user/profile badge,
-  Co-Pilot, Meetings, Email & Calendar, Profile Update, and Logout.
-- Siri/Gravity Floating Overlay: Sleek frameless always-on-top orb pill with
-  Push-to-Talk, Screen Mentor toggle, and Emergency Kill Switch (Ctrl+Shift+M).
+- Strict Auth Gate: users cannot enter the workspace without signing in;
+  sessions persist across restarts until explicit Logout.
+- Left Side Header: Logo, circular user profile photo, @userId, Email, active
+  profile badge, custom theme color accent, navigation rail, and Logout.
+- Two Mail & Calendar Connection Modes:
+  1. Grant Permissions (Google OAuth + Allow/Deny switches)
+  2. Paste API Key (direct personal Mail/Calendar API Key stored in Vault)
+- Theme Customization: Curated color palette swatches + custom hex + avatar upload.
+- Siri / Gravity Floating Bar: Always-on-top orb adopting user's theme color.
 """
 
 from __future__ import annotations
 
+import re
 import sys
 import threading
 import tkinter as tk
 from pathlib import Path
-from tkinter import messagebox
-from typing import Any, Callable
+from tkinter import filedialog, messagebox
+from typing import Callable
 
-from PIL import ImageTk
+from PIL import Image, ImageOps, ImageTk
 
 DESKTOP_ROOT = Path(__file__).resolve().parents[1]
 if str(DESKTOP_ROOT) not in sys.path:
@@ -27,19 +31,32 @@ if str(DESKTOP_ROOT) not in sys.path:
 from actions.safe_tools import SafeToolContext, toggle_screen_mentor  # noqa: E402
 from security.auth_client import AuthClient, UserProfile  # noqa: E402
 from security.onboarding import prompt_user_setup_gui  # noqa: E402
-from security.vault import KEY_HTTP_API_URL, KEY_WEBSOCKET_URL, SecretVault  # noqa: E402
-from ui.branding import render_logo_image  # noqa: E402
+from security.vault import (  # noqa: E402
+    KEY_HTTP_API_URL,
+    KEY_USER_MAIL_CALENDAR_API_KEY,
+    KEY_WEBSOCKET_URL,
+    SecretVault,
+)
+from ui.branding import render_circular_avatar, render_logo_image  # noqa: E402
 from voice.wake_word import WakeWordGate  # noqa: E402
 
-BG_DARK = "#0B1120"
+BG_DARK = "#070B14"
 SIDEBAR_BG = "#0F172A"
-CARD_BG = "#1E293B"
+CARD_BG = "#162033"
+BORDER_COLOR = "#263449"
 INPUT_BG = "#090F1D"
 FG_PRIMARY = "#F8FAFC"
 FG_MUTED = "#94A3B8"
-ACCENT = "#10B981"
 ACCENT_BLUE = "#38BDF8"
 DANGER = "#EF4444"
+
+THEME_SWATCHES: list[tuple[str, str]] = [
+    ("Emerald", "#10B981"),
+    ("Ocean", "#38BDF8"),
+    ("Violet", "#A855F7"),
+    ("Amber", "#F59E0B"),
+    ("Rose", "#F43F5E"),
+]
 
 
 class SiriGravityOverlay:
@@ -59,8 +76,15 @@ class SiriGravityOverlay:
         self.on_kill_switch = on_kill_switch
         self.on_open_studio = on_open_studio
         self.window: tk.Toplevel | None = None
+        self.accent_hex = "#10B981"
         self._orb_photo: ImageTk.PhotoImage | None = None
         self._status_var = tk.StringVar(value="Ready - Say Hey Chatbot")
+
+    def set_accent(self, accent_hex: str) -> None:
+        self.accent_hex = accent_hex
+        if self.window is not None and self.window.winfo_exists():
+            self.hide()
+            self.show()
 
     def show(self) -> None:
         if self.window is not None and self.window.winfo_exists():
@@ -72,22 +96,22 @@ class SiriGravityOverlay:
         win.overrideredirect(True)
         win.attributes("-topmost", True)
         try:
-            win.attributes("-alpha", 0.94)
+            win.attributes("-alpha", 0.95)
         except tk.TclError:
             pass
-        win.configure(bg=SIDEBAR_BG, highlightbackground="#334155", highlightthickness=1)
+        win.configure(bg=SIDEBAR_BG, highlightbackground=self.accent_hex, highlightthickness=2)
 
         screen_w = win.winfo_screenwidth()
         screen_h = win.winfo_screenheight()
-        width, height = 430, 62
-        win.geometry(f"{width}x{height}+{(screen_w - width) // 2}+{screen_h - 120}")
+        width, height = 450, 64
+        win.geometry(f"{width}x{height}+{(screen_w - width) // 2}+{screen_h - 122}")
 
-        self._orb_photo = ImageTk.PhotoImage(render_logo_image(40))
-        row = tk.Frame(win, bg=SIDEBAR_BG, padx=10, pady=8)
+        self._orb_photo = ImageTk.PhotoImage(render_logo_image(40, accent_hex=self.accent_hex))
+        row = tk.Frame(win, bg=SIDEBAR_BG, padx=12, pady=8)
         row.pack(fill="both", expand=True)
 
         orb = tk.Label(row, image=self._orb_photo, bg=SIDEBAR_BG, cursor="hand2")
-        orb.pack(side="left", padx=(0, 8))
+        orb.pack(side="left", padx=(0, 10))
         orb.bind("<Button-1>", lambda _e: self.on_open_studio())
 
         status_lbl = tk.Label(
@@ -104,12 +128,12 @@ class SiriGravityOverlay:
             row,
             text="Talk",
             command=self._on_ptt,
-            bg=ACCENT,
-            fg="#052E1E",
+            bg=self.accent_hex,
+            fg="#05130D",
             relief="flat",
             font=("Segoe UI", 8, "bold"),
-            padx=8,
-            pady=4,
+            padx=9,
+            pady=5,
         ).pack(side="left", padx=3)
 
         tk.Button(
@@ -120,8 +144,8 @@ class SiriGravityOverlay:
             fg=ACCENT_BLUE,
             relief="flat",
             font=("Segoe UI", 8, "bold"),
-            padx=8,
-            pady=4,
+            padx=9,
+            pady=5,
         ).pack(side="left", padx=3)
 
         tk.Button(
@@ -132,8 +156,8 @@ class SiriGravityOverlay:
             fg=FG_PRIMARY,
             relief="flat",
             font=("Segoe UI", 8, "bold"),
-            padx=8,
-            pady=4,
+            padx=9,
+            pady=5,
         ).pack(side="left", padx=(3, 0))
 
         drag_state = {"x": 0, "y": 0}
@@ -195,7 +219,7 @@ class SiriGravityOverlay:
 
 
 class HeyChatbotDesktopStudio:
-    """Main desktop UI/UX window with Auth Gate, Side Header, Profile, and Siri/Gravity bar."""
+    """Main desktop UI/UX window with Strict Auth Gate, Side Header, Theme, and Avatar."""
 
     def __init__(
         self,
@@ -204,21 +228,27 @@ class HeyChatbotDesktopStudio:
         gate: WakeWordGate,
         tool_ctx: SafeToolContext,
         on_kill_switch: Callable[[], None],
+        on_authenticated: Callable[[UserProfile], None] | None = None,
+        on_logged_out: Callable[[], None] | None = None,
     ) -> None:
         self.vault = vault
         self.auth_client = auth_client
         self.gate = gate
         self.tool_ctx = tool_ctx
         self.on_kill_switch = on_kill_switch
+        self.on_authenticated_cb = on_authenticated
+        self.on_logged_out_cb = on_logged_out
 
         self.root = tk.Tk()
         self.root.title("Hey Chatbot - AI Co-Pilot Studio")
-        self.root.geometry("920x600")
+        self.root.geometry("980x650")
         self.root.configure(bg=BG_DARK)
-        self.root.minsize(820, 540)
+        self.root.minsize(880, 580)
 
         self._logo_small: ImageTk.PhotoImage | None = None
         self._logo_large: ImageTk.PhotoImage | None = None
+        self._avatar_small: ImageTk.PhotoImage | None = None
+        self._avatar_large: ImageTk.PhotoImage | None = None
         self._active_profile: UserProfile | None = self.auth_client.current_session_profile()
         self._active_page = "copilot"
         self.floating_bar = SiriGravityOverlay(
@@ -234,6 +264,11 @@ class HeyChatbotDesktopStudio:
         self.root.lift()
         self.root.focus_force()
 
+    def _accent(self) -> str:
+        if self._active_profile and re.match(r"^#[0-9A-Fa-f]{6}$", self._active_profile.accent_color_hex):
+            return self._active_profile.accent_color_hex
+        return "#10B981"
+
     def _clear_root(self) -> None:
         for child in self.root.winfo_children():
             if isinstance(child, tk.Toplevel):
@@ -246,44 +281,64 @@ class HeyChatbotDesktopStudio:
             self.floating_bar.hide()
             self._build_auth_view()
         else:
+            self.floating_bar.set_accent(self._accent())
             self._build_workspace_view()
             self.floating_bar.show()
 
+    def _complete_login(self, profile: UserProfile) -> None:
+        self._active_profile = profile
+        if self.on_authenticated_cb is not None:
+            self.on_authenticated_cb(profile)
+        self._render()
+
     def _build_auth_view(self) -> None:
-        wrapper = tk.Frame(self.root, bg=BG_DARK, padx=32, pady=24)
+        accent = "#10B981"
+        wrapper = tk.Frame(self.root, bg=BG_DARK)
         wrapper.pack(fill="both", expand=True)
 
-        card = tk.Frame(wrapper, bg=SIDEBAR_BG, padx=28, pady=24, width=480)
+        card = tk.Frame(
+            wrapper,
+            bg=SIDEBAR_BG,
+            padx=32,
+            pady=26,
+            highlightbackground=BORDER_COLOR,
+            highlightthickness=1,
+        )
         card.place(relx=0.5, rely=0.5, anchor="center")
 
-        self._logo_large = ImageTk.PhotoImage(render_logo_image(72))
+        self._logo_large = ImageTk.PhotoImage(render_logo_image(76, accent_hex=accent))
         tk.Label(card, image=self._logo_large, bg=SIDEBAR_BG).pack(pady=(0, 8))
         tk.Label(
             card,
             text="Hey Chatbot",
-            font=("Segoe UI", 18, "bold"),
+            font=("Segoe UI", 20, "bold"),
             bg=SIDEBAR_BG,
             fg=FG_PRIMARY,
         ).pack()
         tk.Label(
             card,
-            text="Your Hybrid AI Co-Pilot for Laptops & Mobile",
+            text="Sign in to unlock your AI Co-Pilot, Email Triage & Meetings",
             font=("Segoe UI", 9),
             bg=SIDEBAR_BG,
             fg=FG_MUTED,
-        ).pack(pady=(2, 14))
+        ).pack(pady=(2, 16))
 
         mode_var = tk.StringVar(value="login")
-        mode_bar = tk.Frame(card, bg=SIDEBAR_BG)
-        mode_bar.pack(fill="x", pady=(0, 12))
+        mode_bar = tk.Frame(card, bg=CARD_BG, padx=3, pady=3)
+        mode_bar.pack(fill="x", pady=(0, 14))
 
-        form_frame = tk.Frame(card, bg=SIDEBAR_BG)
+        form_frame = tk.Frame(card, bg=SIDEBAR_BG, width=380)
         form_frame.pack(fill="x")
 
         def _entry(parent: tk.Misc, label: str, var: tk.StringVar, secret: bool = False) -> None:
-            tk.Label(parent, text=label, bg=SIDEBAR_BG, fg=FG_MUTED, font=("Segoe UI", 8, "bold"), anchor="w").pack(
-                fill="x", pady=(6, 2)
-            )
+            tk.Label(
+                parent,
+                text=label,
+                bg=SIDEBAR_BG,
+                fg=FG_MUTED,
+                font=("Segoe UI", 8, "bold"),
+                anchor="w",
+            ).pack(fill="x", pady=(7, 2))
             tk.Entry(
                 parent,
                 textvariable=var,
@@ -291,15 +346,25 @@ class HeyChatbotDesktopStudio:
                 fg=FG_PRIMARY,
                 insertbackground=FG_PRIMARY,
                 relief="flat",
+                highlightbackground=BORDER_COLOR,
+                highlightthickness=1,
                 font=("Segoe UI", 10),
                 width=38,
                 show="*" if secret else "",
             ).pack(fill="x", ipady=6)
 
+        mode_buttons: dict[str, tk.Button] = {}
+
         def _render_form() -> None:
             for w in form_frame.winfo_children():
                 w.destroy()
             mode = mode_var.get()
+            for key, btn in mode_buttons.items():
+                btn.configure(
+                    bg=accent if key == mode else CARD_BG,
+                    fg="#05130D" if key == mode else FG_PRIMARY,
+                )
+
             if mode == "login":
                 ident_v = tk.StringVar()
                 pw_v = tk.StringVar()
@@ -308,13 +373,13 @@ class HeyChatbotDesktopStudio:
                 tk.Button(
                     form_frame,
                     text="Sign In",
-                    bg=ACCENT,
-                    fg="#052E1E",
+                    bg=accent,
+                    fg="#05130D",
                     relief="flat",
                     font=("Segoe UI", 10, "bold"),
-                    pady=8,
+                    pady=9,
                     command=lambda: _do_login(ident_v.get(), pw_v.get()),
-                ).pack(fill="x", pady=(14, 6))
+                ).pack(fill="x", pady=(16, 6))
             elif mode == "signup":
                 uid_v = tk.StringVar()
                 email_v = tk.StringVar()
@@ -325,13 +390,13 @@ class HeyChatbotDesktopStudio:
                 tk.Button(
                     form_frame,
                     text="Create Account",
-                    bg=ACCENT,
-                    fg="#052E1E",
+                    bg=accent,
+                    fg="#05130D",
                     relief="flat",
                     font=("Segoe UI", 10, "bold"),
-                    pady=8,
+                    pady=9,
                     command=lambda: _do_signup(uid_v.get(), email_v.get(), pw_v.get()),
-                ).pack(fill="x", pady=(14, 6))
+                ).pack(fill="x", pady=(16, 6))
             else:
                 email_v = tk.StringVar()
                 code_v = tk.StringVar()
@@ -343,29 +408,29 @@ class HeyChatbotDesktopStudio:
                     bg=CARD_BG,
                     fg=ACCENT_BLUE,
                     relief="flat",
-                    font=("Segoe UI", 9),
-                    pady=5,
+                    font=("Segoe UI", 9, "bold"),
+                    pady=6,
                     command=lambda: _do_reset_req(email_v.get()),
-                ).pack(fill="x", pady=(6, 4))
+                ).pack(fill="x", pady=(8, 4))
                 _entry(form_frame, "6-Digit Reset Code", code_v)
                 _entry(form_frame, "New Password (min 8 chars)", new_pw_v, secret=True)
                 tk.Button(
                     form_frame,
                     text="Update Password",
-                    bg=ACCENT,
-                    fg="#052E1E",
+                    bg=accent,
+                    fg="#05130D",
                     relief="flat",
                     font=("Segoe UI", 10, "bold"),
-                    pady=8,
+                    pady=9,
                     command=lambda: _do_reset_confirm(email_v.get(), code_v.get(), new_pw_v.get()),
-                ).pack(fill="x", pady=(10, 6))
+                ).pack(fill="x", pady=(12, 6))
 
         def _switch(m: str) -> None:
             mode_var.set(m)
             _render_form()
 
         for text, m in [("Sign In", "login"), ("Create Account", "signup"), ("Reset Password", "reset")]:
-            tk.Button(
+            b = tk.Button(
                 mode_bar,
                 text=text,
                 command=lambda target=m: _switch(target),
@@ -373,21 +438,21 @@ class HeyChatbotDesktopStudio:
                 fg=FG_PRIMARY,
                 relief="flat",
                 font=("Segoe UI", 9, "bold"),
-                padx=10,
+                padx=12,
                 pady=6,
-            ).pack(side="left", expand=True, fill="x", padx=2)
+            )
+            b.pack(side="left", expand=True, fill="x", padx=2)
+            mode_buttons[m] = b
 
         def _do_login(ident: str, pw: str) -> None:
             try:
-                self._active_profile = self.auth_client.login(ident, pw)
-                self._render()
+                self._complete_login(self.auth_client.login(ident, pw))
             except Exception as exc:
                 messagebox.showerror("Sign In Failed", str(exc))
 
         def _do_signup(uid: str, email: str, pw: str) -> None:
             try:
-                self._active_profile = self.auth_client.signup(uid, email, pw)
-                self._render()
+                self._complete_login(self.auth_client.signup(uid, email, pw))
             except Exception as exc:
                 messagebox.showerror("Signup Failed", str(exc))
 
@@ -414,7 +479,7 @@ class HeyChatbotDesktopStudio:
         def _do_google_continue() -> None:
             prompt_win = tk.Toplevel(self.root)
             prompt_win.title("Continue with Google")
-            prompt_win.geometry("420x190")
+            prompt_win.geometry("430x210")
             prompt_win.configure(bg=SIDEBAR_BG)
             email_v = tk.StringVar()
             name_v = tk.StringVar()
@@ -424,25 +489,25 @@ class HeyChatbotDesktopStudio:
                 bg=SIDEBAR_BG,
                 fg=FG_PRIMARY,
                 font=("Segoe UI", 9, "bold"),
-            ).pack(anchor="w", padx=16, pady=(14, 4))
+            ).pack(anchor="w", padx=18, pady=(16, 4))
             tk.Entry(prompt_win, textvariable=email_v, bg=INPUT_BG, fg=FG_PRIMARY, relief="flat").pack(
-                fill="x", padx=16, ipady=5
+                fill="x", padx=18, ipady=6
             )
             tk.Label(prompt_win, text="Display Name (optional):", bg=SIDEBAR_BG, fg=FG_MUTED).pack(
-                anchor="w", padx=16, pady=(8, 2)
+                anchor="w", padx=18, pady=(10, 2)
             )
             tk.Entry(prompt_win, textvariable=name_v, bg=INPUT_BG, fg=FG_PRIMARY, relief="flat").pack(
-                fill="x", padx=16, ipady=5
+                fill="x", padx=18, ipady=6
             )
 
             def _confirm_google() -> None:
                 try:
-                    self._active_profile = self.auth_client.continue_with_google(
+                    prof = self.auth_client.continue_with_google(
                         email=email_v.get(),
                         display_name=name_v.get(),
                     )
                     prompt_win.destroy()
-                    self._render()
+                    self._complete_login(prof)
                 except Exception as exc:
                     messagebox.showerror("Google Sign-In", str(exc))
 
@@ -454,60 +519,92 @@ class HeyChatbotDesktopStudio:
                 fg="#082F49",
                 relief="flat",
                 font=("Segoe UI", 9, "bold"),
-                pady=6,
-            ).pack(fill="x", padx=16, pady=12)
+                pady=7,
+            ).pack(fill="x", padx=18, pady=14)
 
         _render_form()
 
-        tk.Label(card, text="or", bg=SIDEBAR_BG, fg=FG_MUTED, font=("Segoe UI", 8)).pack(pady=4)
+        tk.Label(card, text="— or —", bg=SIDEBAR_BG, fg=FG_MUTED, font=("Segoe UI", 8)).pack(pady=6)
         tk.Button(
             card,
-            text="G  Continue with Google",
+            text="G   Continue with Google",
             command=_do_google_continue,
             bg="#FFFFFF",
             fg="#0F172A",
             relief="flat",
             font=("Segoe UI", 10, "bold"),
-            pady=8,
-        ).pack(fill="x", pady=(2, 4))
+            pady=9,
+        ).pack(fill="x", pady=(2, 2))
 
     def _build_workspace_view(self) -> None:
         assert self._active_profile is not None
         profile = self._active_profile
+        accent = self._accent()
 
         shell = tk.Frame(self.root, bg=BG_DARK)
         shell.pack(fill="both", expand=True)
 
         # Left Side Header / Navigation Rail
-        sidebar = tk.Frame(shell, bg=SIDEBAR_BG, width=250, padx=16, pady=18)
+        sidebar = tk.Frame(
+            shell,
+            bg=SIDEBAR_BG,
+            width=265,
+            padx=16,
+            pady=18,
+            highlightbackground=BORDER_COLOR,
+            highlightthickness=1,
+        )
         sidebar.pack(side="left", fill="y")
         sidebar.pack_propagate(False)
 
         header_row = tk.Frame(sidebar, bg=SIDEBAR_BG)
-        header_row.pack(fill="x", pady=(0, 16))
-        self._logo_small = ImageTk.PhotoImage(render_logo_image(42))
+        header_row.pack(fill="x", pady=(0, 14))
+        self._logo_small = ImageTk.PhotoImage(render_logo_image(38, accent_hex=accent))
         tk.Label(header_row, image=self._logo_small, bg=SIDEBAR_BG).pack(side="left", padx=(0, 10))
         title_col = tk.Frame(header_row, bg=SIDEBAR_BG)
         title_col.pack(side="left", fill="x")
         tk.Label(title_col, text="Hey Chatbot", font=("Segoe UI", 12, "bold"), bg=SIDEBAR_BG, fg=FG_PRIMARY).pack(
             anchor="w"
         )
-        tk.Label(title_col, text=f"@{profile.user_id}", font=("Segoe UI", 8), bg=SIDEBAR_BG, fg=ACCENT).pack(
-            anchor="w"
-        )
+        tk.Label(title_col, text="Co-Pilot Studio", font=("Segoe UI", 8), bg=SIDEBAR_BG, fg=accent).pack(anchor="w")
 
-        user_card = tk.Frame(sidebar, bg=CARD_BG, padx=10, pady=10)
+        # User Profile Card in Side Header with Custom Photo
+        user_card = tk.Frame(
+            sidebar,
+            bg=CARD_BG,
+            padx=12,
+            pady=10,
+            highlightbackground=BORDER_COLOR,
+            highlightthickness=1,
+        )
         user_card.pack(fill="x", pady=(0, 16))
-        tk.Label(user_card, text=profile.display_name, font=("Segoe UI", 10, "bold"), bg=CARD_BG, fg=FG_PRIMARY).pack(
+        self._avatar_small = ImageTk.PhotoImage(
+            render_circular_avatar(profile.avatar_path, profile.display_name, size=44, accent_hex=accent)
+        )
+        u_row = tk.Frame(user_card, bg=CARD_BG)
+        u_row.pack(fill="x")
+        tk.Label(u_row, image=self._avatar_small, bg=CARD_BG).pack(side="left", padx=(0, 10))
+        u_text = tk.Frame(u_row, bg=CARD_BG)
+        u_text.pack(side="left", fill="x", expand=True)
+        tk.Label(u_text, text=profile.display_name, font=("Segoe UI", 10, "bold"), bg=CARD_BG, fg=FG_PRIMARY).pack(
             anchor="w"
         )
-        tk.Label(user_card, text=profile.email, font=("Segoe UI", 8), bg=CARD_BG, fg=FG_MUTED).pack(anchor="w")
-        tk.Label(user_card, text=f"Profile: {profile.active_profile}", font=("Segoe UI", 8), bg=CARD_BG, fg=ACCENT_BLUE).pack(
-            anchor="w", pady=(4, 0)
+        tk.Label(u_text, text=f"@{profile.user_id}", font=("Segoe UI", 8), bg=CARD_BG, fg=accent).pack(anchor="w")
+        tk.Label(user_card, text=profile.email, font=("Segoe UI", 8), bg=CARD_BG, fg=FG_MUTED).pack(
+            anchor="w", pady=(6, 0)
         )
+        tk.Label(
+            user_card,
+            text=f"Mode: {'Permissions' if profile.mail_calendar_mode == 'permissions' else 'API Key'}",
+            font=("Segoe UI", 8, "bold"),
+            bg=CARD_BG,
+            fg=ACCENT_BLUE,
+        ).pack(anchor="w", pady=(2, 0))
 
-        content = tk.Frame(shell, bg=BG_DARK, padx=24, pady=22)
+        content = tk.Frame(shell, bg=BG_DARK, padx=26, pady=22)
         content.pack(side="left", fill="both", expand=True)
+
+        nav_buttons: dict[str, tk.Button] = {}
 
         def _select_page(page_key: str) -> None:
             self._active_page = page_key
@@ -516,11 +613,11 @@ class HeyChatbotDesktopStudio:
         nav_items = [
             ("Siri / Gravity Co-Pilot", "copilot"),
             ("Meetings & Alarms", "meetings"),
-            ("Email & Calendar APIs", "oauth"),
-            ("Profile & Password", "profile"),
+            ("Mail & Calendar (2 Options)", "oauth"),
+            ("Profile, Photo & Colors", "profile"),
         ]
         for label, key in nav_items:
-            tk.Button(
+            btn = tk.Button(
                 sidebar,
                 text=label,
                 command=lambda k=key: _select_page(k),
@@ -529,9 +626,11 @@ class HeyChatbotDesktopStudio:
                 relief="flat",
                 anchor="w",
                 padx=12,
-                pady=9,
+                pady=10,
                 font=("Segoe UI", 9, "bold"),
-            ).pack(fill="x", pady=3)
+            )
+            btn.pack(fill="x", pady=3)
+            nav_buttons[key] = btn
 
         tk.Frame(sidebar, bg=SIDEBAR_BG).pack(fill="both", expand=True)
 
@@ -550,6 +649,8 @@ class HeyChatbotDesktopStudio:
             self.on_kill_switch()
             self.auth_client.logout()
             self._active_profile = None
+            if self.on_logged_out_cb is not None:
+                self.on_logged_out_cb()
             self._render()
 
         tk.Button(
@@ -560,10 +661,17 @@ class HeyChatbotDesktopStudio:
             fg=FG_MUTED,
             relief="flat",
             font=("Segoe UI", 9, "bold"),
-            pady=7,
+            pady=8,
         ).pack(fill="x")
 
         def _render_content() -> None:
+            for key, btn in nav_buttons.items():
+                is_active = key == self._active_page
+                btn.configure(
+                    bg=accent if is_active else CARD_BG,
+                    fg="#05130D" if is_active else FG_PRIMARY,
+                )
+
             for w in content.winfo_children():
                 w.destroy()
 
@@ -572,13 +680,13 @@ class HeyChatbotDesktopStudio:
                 tk.Label(
                     content,
                     text="Gravity / Siri-Style Desktop Co-Pilot",
-                    font=("Segoe UI", 16, "bold"),
+                    font=("Segoe UI", 17, "bold"),
                     bg=BG_DARK,
                     fg=FG_PRIMARY,
                 ).pack(anchor="w")
                 tk.Label(
                     content,
-                    text="Your floating AI pill stays anchored on top of any app. Mic audio remains 100% offline until wake word > 0.5 or Push-to-Talk.",
+                    text="Your floating AI pill stays anchored over any app. Mic audio remains offline until wake word > 0.5 or Push-to-Talk.",
                     font=("Segoe UI", 9),
                     bg=BG_DARK,
                     fg=FG_MUTED,
@@ -590,12 +698,12 @@ class HeyChatbotDesktopStudio:
                     btn_row,
                     text="Show Floating Siri/Gravity Bar",
                     command=self.floating_bar.show,
-                    bg=ACCENT,
-                    fg="#052E1E",
+                    bg=accent,
+                    fg="#05130D",
                     relief="flat",
                     font=("Segoe UI", 9, "bold"),
-                    padx=14,
-                    pady=8,
+                    padx=16,
+                    pady=9,
                 ).pack(side="left", padx=(0, 8))
                 tk.Button(
                     btn_row,
@@ -605,15 +713,15 @@ class HeyChatbotDesktopStudio:
                     fg=FG_PRIMARY,
                     relief="flat",
                     font=("Segoe UI", 9),
-                    padx=14,
-                    pady=8,
+                    padx=16,
+                    pady=9,
                 ).pack(side="left")
 
             elif page == "meetings":
                 tk.Label(
                     content,
                     text="Synced Meetings & Auto-Launch",
-                    font=("Segoe UI", 16, "bold"),
+                    font=("Segoe UI", 17, "bold"),
                     bg=BG_DARK,
                     fg=FG_PRIMARY,
                 ).pack(anchor="w", pady=(0, 12))
@@ -621,57 +729,156 @@ class HeyChatbotDesktopStudio:
                 if not meetings:
                     tk.Label(
                         content,
-                        text="No synced meetings yet. Connect your Google Calendar & backend WebSocket.",
+                        text="No synced meetings yet. Connect your Mail & Calendar option first.",
                         bg=BG_DARK,
                         fg=FG_MUTED,
                     ).pack(anchor="w")
                 for m in meetings:
-                    mc = tk.Frame(content, bg=CARD_BG, padx=14, pady=10)
+                    mc = tk.Frame(
+                        content,
+                        bg=CARD_BG,
+                        padx=14,
+                        pady=10,
+                        highlightbackground=BORDER_COLOR,
+                        highlightthickness=1,
+                    )
                     mc.pack(fill="x", pady=4)
                     tk.Label(mc, text=str(m.get("title", "Meeting")), font=("Segoe UI", 10, "bold"), bg=CARD_BG, fg=FG_PRIMARY).pack(
                         anchor="w"
                     )
-                    tk.Label(mc, text=str(m.get("startIso", "")), font=("Segoe UI", 8), bg=CARD_BG, fg=ACCENT_BLUE).pack(
+                    tk.Label(mc, text=str(m.get("startIso", "")), font=("Segoe UI", 8), bg=CARD_BG, fg=accent).pack(
                         anchor="w"
                     )
 
             elif page == "oauth":
                 tk.Label(
                     content,
-                    text="Email & Calendar Permissions",
-                    font=("Segoe UI", 16, "bold"),
+                    text="Mail & Calendar Connection Options",
+                    font=("Segoe UI", 17, "bold"),
                     bg=BG_DARK,
                     fg=FG_PRIMARY,
-                ).pack(anchor="w", pady=(0, 8))
+                ).pack(anchor="w", pady=(0, 6))
                 tk.Label(
                     content,
-                    text="Each user connects their own Gmail & Calendar OAuth credentials inside Windows Credential Manager.",
+                    text="Choose Option 1 (Grant Permissions via OAuth) or Option 2 (Paste Your Personal API Key).",
                     bg=BG_DARK,
                     fg=FG_MUTED,
                 ).pack(anchor="w", pady=(0, 14))
-                tk.Button(
+
+                mode_choice = tk.StringVar(value=profile.mail_calendar_mode)
+                opt_card = tk.Frame(
                     content,
-                    text="Open Email & Calendar Login Wizard",
+                    bg=CARD_BG,
+                    padx=18,
+                    pady=16,
+                    highlightbackground=BORDER_COLOR,
+                    highlightthickness=1,
+                )
+                opt_card.pack(fill="x")
+
+                tk.Radiobutton(
+                    opt_card,
+                    text="Option 1: Grant Email & Calendar Permissions (Google OAuth Consent)",
+                    variable=mode_choice,
+                    value="permissions",
+                    bg=CARD_BG,
+                    fg=FG_PRIMARY,
+                    selectcolor=INPUT_BG,
+                    font=("Segoe UI", 10, "bold"),
+                ).pack(anchor="w", pady=(0, 6))
+                tk.Button(
+                    opt_card,
+                    text="Allow Email & Calendar Permissions (OAuth Wizard)",
                     command=lambda: threading.Thread(
                         target=prompt_user_setup_gui, args=(self.vault,), daemon=True
                     ).start(),
-                    bg=ACCENT,
-                    fg="#052E1E",
+                    bg=accent,
+                    fg="#05130D",
                     relief="flat",
                     font=("Segoe UI", 9, "bold"),
                     padx=14,
-                    pady=9,
-                ).pack(anchor="w")
+                    pady=8,
+                ).pack(anchor="w", padx=(22, 0), pady=(0, 14))
+
+                tk.Radiobutton(
+                    opt_card,
+                    text="Option 2: Paste Personal Mail/Calendar API Key (Skip OAuth Permission Prompt)",
+                    variable=mode_choice,
+                    value="api_key",
+                    bg=CARD_BG,
+                    fg=FG_PRIMARY,
+                    selectcolor=INPUT_BG,
+                    font=("Segoe UI", 10, "bold"),
+                ).pack(anchor="w", pady=(4, 6))
+
+                api_key_v = tk.StringVar(value=self.vault.get_secret(KEY_USER_MAIL_CALENDAR_API_KEY) or "")
+                tk.Entry(
+                    opt_card,
+                    textvariable=api_key_v,
+                    bg=INPUT_BG,
+                    fg=FG_PRIMARY,
+                    relief="flat",
+                    show="*",
+                    width=52,
+                ).pack(anchor="w", padx=(22, 0), ipady=6, pady=(0, 10))
+
+                def _save_mode_or_key() -> None:
+                    mode = mode_choice.get()
+                    if mode == "api_key":
+                        key_val = api_key_v.get().strip()
+                        if not key_val:
+                            messagebox.showwarning("API Key Required", "Please paste your API key or choose Option 1.")
+                            return
+                        self.vault.set_secret(KEY_USER_MAIL_CALENDAR_API_KEY, key_val)
+                    updated = UserProfile(
+                        user_id=profile.user_id,
+                        email=profile.email,
+                        display_name=profile.display_name,
+                        active_profile=profile.active_profile,
+                        alarm_lead_minutes=profile.alarm_lead_minutes,
+                        auto_open_meeting_link=profile.auto_open_meeting_link,
+                        auth_provider=profile.auth_provider,
+                        accent_color_hex=profile.accent_color_hex,
+                        avatar_path=profile.avatar_path,
+                        mail_calendar_mode=mode,
+                    )
+                    self._active_profile = self.auth_client.update_profile(updated)
+                    messagebox.showinfo("Saved", f"Mail & Calendar configured using mode: {mode}.")
+                    self._render()
+
+                tk.Button(
+                    opt_card,
+                    text="Save Connection Preference",
+                    command=_save_mode_or_key,
+                    bg=ACCENT_BLUE,
+                    fg="#082F49",
+                    relief="flat",
+                    font=("Segoe UI", 9, "bold"),
+                    padx=14,
+                    pady=8,
+                ).pack(anchor="w", padx=(22, 0))
 
             elif page == "profile":
                 tk.Label(
                     content,
-                    text="Update Profile & Backend Endpoints",
-                    font=("Segoe UI", 16, "bold"),
+                    text="Customize Profile, Photo & Theme Colors",
+                    font=("Segoe UI", 17, "bold"),
                     bg=BG_DARK,
                     fg=FG_PRIMARY,
                 ).pack(anchor="w", pady=(0, 12))
 
+                form = tk.Frame(
+                    content,
+                    bg=CARD_BG,
+                    padx=18,
+                    pady=16,
+                    highlightbackground=BORDER_COLOR,
+                    highlightthickness=1,
+                )
+                form.pack(fill="x")
+
+                avatar_path_v = tk.StringVar(value=profile.avatar_path)
+                color_v = tk.StringVar(value=profile.accent_color_hex)
                 name_v = tk.StringVar(value=profile.display_name)
                 prof_v = tk.StringVar(value=profile.active_profile)
                 lead_v = tk.StringVar(value=str(profile.alarm_lead_minutes))
@@ -679,21 +886,80 @@ class HeyChatbotDesktopStudio:
                 http_v = tk.StringVar(value=self.vault.get_secret(KEY_HTTP_API_URL) or "")
                 ws_v = tk.StringVar(value=self.vault.get_secret(KEY_WEBSOCKET_URL) or "")
 
-                form = tk.Frame(content, bg=CARD_BG, padx=18, pady=16)
-                form.pack(fill="x")
+                top_row = tk.Frame(form, bg=CARD_BG)
+                top_row.pack(fill="x", pady=(0, 10))
+                self._avatar_large = ImageTk.PhotoImage(
+                    render_circular_avatar(avatar_path_v.get(), profile.display_name, size=64, accent_hex=color_v.get())
+                )
+                avatar_lbl = tk.Label(top_row, image=self._avatar_large, bg=CARD_BG)
+                avatar_lbl.pack(side="left", padx=(0, 14))
+
+                def _upload_avatar() -> None:
+                    selected = filedialog.askopenfilename(
+                        title="Choose Profile Image",
+                        filetypes=[("Images", "*.png *.jpg *.jpeg *.webp")],
+                    )
+                    if not selected:
+                        return
+                    try:
+                        avatars_dir = DESKTOP_ROOT / "data" / "avatars"
+                        avatars_dir.mkdir(parents=True, exist_ok=True)
+                        dest = avatars_dir / f"{profile.user_id}.png"
+                        img = Image.open(selected).convert("RGBA")
+                        ImageOps.fit(img, (256, 256), method=Image.Resampling.LANCZOS).save(dest, format="PNG")
+                        avatar_path_v.set(str(dest))
+                        self._avatar_large = ImageTk.PhotoImage(
+                            render_circular_avatar(str(dest), name_v.get(), size=64, accent_hex=color_v.get())
+                        )
+                        avatar_lbl.configure(image=self._avatar_large)
+                    except Exception as exc:
+                        messagebox.showerror("Image Error", str(exc))
+
+                tk.Button(
+                    top_row,
+                    text="Upload Profile Image",
+                    command=_upload_avatar,
+                    bg=INPUT_BG,
+                    fg=FG_PRIMARY,
+                    relief="flat",
+                    font=("Segoe UI", 9, "bold"),
+                    padx=12,
+                    pady=7,
+                ).pack(side="left", padx=(0, 14))
+
+                swatch_row = tk.Frame(top_row, bg=CARD_BG)
+                swatch_row.pack(side="left", fill="x")
+                tk.Label(swatch_row, text="Theme Color:", bg=CARD_BG, fg=FG_MUTED, font=("Segoe UI", 8, "bold")).pack(
+                    anchor="w"
+                )
+                sw_btns = tk.Frame(swatch_row, bg=CARD_BG)
+                sw_btns.pack(anchor="w", pady=(4, 0))
+                for cname, chex in THEME_SWATCHES:
+                    tk.Button(
+                        sw_btns,
+                        text=cname,
+                        command=lambda hx=chex: color_v.set(hx),
+                        bg=chex,
+                        fg="#05130D",
+                        relief="flat",
+                        font=("Segoe UI", 8, "bold"),
+                        padx=8,
+                        pady=3,
+                    ).pack(side="left", padx=2)
 
                 for lbl, var in [
                     ("Display Name:", name_v),
-                    ("Active Profile (Internship & Placement / Academic & Classes / Competitive Programming):", prof_v),
-                    ("Alarm Lead Time (minutes before meeting):", lead_v),
+                    ("Active Profile:", prof_v),
+                    ("Alarm Lead Time (minutes):", lead_v),
+                    ("Custom Theme Hex (#RRGGBB):", color_v),
                     ("Backend HTTP API URL (https://...):", http_v),
                     ("Backend WebSocket URL (wss://...):", ws_v),
                 ]:
                     tk.Label(form, text=lbl, bg=CARD_BG, fg=FG_MUTED, font=("Segoe UI", 8, "bold"), anchor="w").pack(
-                        fill="x", pady=(6, 2)
+                        fill="x", pady=(4, 1)
                     )
                     tk.Entry(form, textvariable=var, bg=INPUT_BG, fg=FG_PRIMARY, relief="flat").pack(
-                        fill="x", ipady=5
+                        fill="x", ipady=4
                     )
 
                 tk.Checkbutton(
@@ -703,10 +969,13 @@ class HeyChatbotDesktopStudio:
                     bg=CARD_BG,
                     fg=FG_PRIMARY,
                     selectcolor=INPUT_BG,
-                ).pack(anchor="w", pady=(10, 6))
+                ).pack(anchor="w", pady=(8, 4))
 
                 def _save_profile() -> None:
                     try:
+                        chosen_hex = color_v.get().strip().upper()
+                        if not re.match(r"^#[0-9A-F]{6}$", chosen_hex):
+                            raise ValueError("Theme color must be a valid hex code like #10B981")
                         if http_v.get().strip():
                             self.vault.set_secret(KEY_HTTP_API_URL, http_v.get().strip())
                         if ws_v.get().strip():
@@ -719,24 +988,27 @@ class HeyChatbotDesktopStudio:
                             alarm_lead_minutes=max(1, int(lead_v.get().strip() or "1")),
                             auto_open_meeting_link=bool(auto_v.get()),
                             auth_provider=profile.auth_provider,
+                            accent_color_hex=chosen_hex,
+                            avatar_path=avatar_path_v.get().strip(),
+                            mail_calendar_mode=profile.mail_calendar_mode,
                         )
                         self._active_profile = self.auth_client.update_profile(updated)
-                        messagebox.showinfo("Profile Saved", "Profile settings updated successfully.")
+                        messagebox.showinfo("Profile Saved", "Profile, avatar, and theme colors updated.")
                         self._render()
                     except Exception as exc:
                         messagebox.showerror("Update Failed", str(exc))
 
                 tk.Button(
                     form,
-                    text="Save Profile Updates",
+                    text="Save Profile, Photo & Colors",
                     command=_save_profile,
-                    bg=ACCENT,
-                    fg="#052E1E",
+                    bg=accent,
+                    fg="#05130D",
                     relief="flat",
                     font=("Segoe UI", 9, "bold"),
                     padx=14,
                     pady=8,
-                ).pack(anchor="e", pady=(8, 0))
+                ).pack(anchor="e", pady=(6, 0))
 
         _render_content()
 

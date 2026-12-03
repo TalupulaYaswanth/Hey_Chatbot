@@ -12,6 +12,8 @@ data class UserAlarmPreferences(
     val alarmLeadMinutes: Int = 1,
     val autoOpenMeetingLink: Boolean = true,
     val activeProfile: String = "Internship & Placement",
+    val accentColorHex: String = "#10B981",
+    val mailCalendarMode: String = "permissions",
 )
 
 /**
@@ -56,6 +58,8 @@ class SecureVault(context: Context) {
             .putInt(KEY_ALARM_LEAD_MINUTES, preferences.alarmLeadMinutes.coerceIn(1, 30))
             .putBoolean(KEY_AUTO_OPEN_MEETING, preferences.autoOpenMeetingLink)
             .putString(KEY_ACTIVE_PROFILE, preferences.activeProfile)
+            .putString(KEY_ACCENT_COLOR_HEX, preferences.accentColorHex)
+            .putString(KEY_MAIL_CALENDAR_MODE, preferences.mailCalendarMode)
             .apply()
     }
 
@@ -68,7 +72,21 @@ class SecureVault(context: Context) {
         autoOpenMeetingLink = prefs.getBoolean(KEY_AUTO_OPEN_MEETING, true),
         activeProfile = prefs.getString(KEY_ACTIVE_PROFILE, "Internship & Placement")
             ?: "Internship & Placement",
+        accentColorHex = prefs.getString(KEY_ACCENT_COLOR_HEX, "#10B981") ?: "#10B981",
+        mailCalendarMode = prefs.getString(KEY_MAIL_CALENDAR_MODE, "permissions") ?: "permissions",
     )
+
+    fun savePersonalMailCalendarApiKey(apiKey: String) {
+        prefs.edit().putString(KEY_PERSONAL_API_KEY, apiKey.trim()).apply()
+    }
+
+    fun getPersonalMailCalendarApiKey(): String? = prefs.getString(KEY_PERSONAL_API_KEY, null)
+
+    fun saveAvatarPath(userId: String, path: String) {
+        prefs.edit().putString("avatar_path_$userId", path).apply()
+    }
+
+    fun getAvatarPath(userId: String): String? = prefs.getString("avatar_path_$userId", null)
 
     fun saveHttpApiUrl(httpUrl: String) {
         prefs.edit().putString(KEY_HTTP_API_URL, httpUrl.trim().trimEnd('/')).apply()
@@ -123,11 +141,15 @@ class SecureVault(context: Context) {
     fun getGoogleClientId(): String? = prefs.getString(KEY_GOOGLE_CLIENT_ID, null)
     fun getGoogleRefreshToken(): String? = prefs.getString(KEY_GOOGLE_REFRESH_TOKEN, null)
 
-    fun isConfigured(): Boolean =
-        !getWsUrl().isNullOrBlank() &&
-            !getWsAuthToken().isNullOrBlank() &&
-            !getGoogleClientId().isNullOrBlank() &&
-            !getGoogleRefreshToken().isNullOrBlank()
+    fun isConfigured(): Boolean {
+        val wsOk = !getWsUrl().isNullOrBlank() && !getWsAuthToken().isNullOrBlank()
+        if (!wsOk) return false
+        return if (getPreferences().mailCalendarMode == "api_key") {
+            !getPersonalMailCalendarApiKey().isNullOrBlank()
+        } else {
+            !getGoogleClientId().isNullOrBlank() && !getGoogleRefreshToken().isNullOrBlank()
+        }
+    }
 
     fun clear() {
         prefs.edit().clear().apply()
@@ -154,5 +176,8 @@ class SecureVault(context: Context) {
         const val KEY_SESSION_TOKEN = "session_token"
         const val KEY_SESSION_PROVIDER = "session_provider"
         const val KEY_LOCAL_ACCOUNTS_JSON = "local_accounts_json"
+        const val KEY_ACCENT_COLOR_HEX = "accent_color_hex"
+        const val KEY_MAIL_CALENDAR_MODE = "mail_calendar_mode"
+        const val KEY_PERSONAL_API_KEY = "personal_mail_calendar_api_key"
     }
 }

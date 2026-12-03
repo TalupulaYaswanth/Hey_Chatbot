@@ -99,6 +99,9 @@ class HeyChatbotApp:
         self._studio: HeyChatbotDesktopStudio | None = None
         self._hotkey_handle: Any = None
         self._current_status: TrayStatus = TrayStatus.IDLE
+        self._logged_in_event = threading.Event()
+        if self.auth_client.current_session_profile() is not None:
+            self._logged_in_event.set()
 
     async def _handle_calendar_sync(self, events: list[dict[str, Any]]) -> None:
         await self.meeting_daemon.sync_events(events)
@@ -229,6 +232,11 @@ class HeyChatbotApp:
     async def _run_async_services(self) -> None:
         assert self._loop is not None
         self._stop_event = asyncio.Event()
+        # Enforce strict login gate: hold backend/mic services until user logs in.
+        while not self._stop_event.is_set() and not self._logged_in_event.is_set():
+            await asyncio.sleep(0.25)
+        if self._stop_event.is_set():
+            return
         tasks = [
             asyncio.create_task(self.ws_client.run(self._stop_event)),
             asyncio.create_task(self.meeting_daemon.run_periodic_sync(self._stop_event)),
@@ -331,6 +339,8 @@ class HeyChatbotApp:
             gate=self.gate,
             tool_ctx=self.tool_ctx,
             on_kill_switch=self.activate_privacy_kill_switch,
+            on_authenticated=lambda _p: self._logged_in_event.set(),
+            on_logged_out=lambda: self._logged_in_event.clear(),
         )
         try:
             self._studio.run()

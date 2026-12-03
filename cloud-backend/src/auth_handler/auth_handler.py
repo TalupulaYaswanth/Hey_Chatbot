@@ -184,6 +184,8 @@ def _sanitize_profile(user_item: dict[str, Any]) -> dict[str, Any]:
         "activeProfile": user_item.get("activeProfile", "Internship & Placement"),
         "alarmLeadMinutes": int(user_item.get("alarmLeadMinutes", 1)),
         "autoOpenMeetingLink": bool(user_item.get("autoOpenMeetingLink", True)),
+        "accentColorHex": user_item.get("accentColorHex", "#10B981"),
+        "mailCalendarMode": user_item.get("mailCalendarMode", "permissions"),
         "authProvider": user_item.get("authProvider", "password"),
     }
 
@@ -427,6 +429,14 @@ def _handle_profile(event: dict[str, Any], method: str) -> dict[str, Any]:
         user_item["alarmLeadMinutes"] = max(1, min(30, lead))
     if "autoOpenMeetingLink" in body:
         user_item["autoOpenMeetingLink"] = bool(body["autoOpenMeetingLink"])
+    if "accentColorHex" in body:
+        color_hex = str(body["accentColorHex"]).strip()
+        if re.match(r"^#[0-9A-Fa-f]{6}$", color_hex):
+            user_item["accentColorHex"] = color_hex.upper()
+    if "mailCalendarMode" in body:
+        mode = str(body["mailCalendarMode"]).strip()
+        if mode in ("permissions", "api_key"):
+            user_item["mailCalendarMode"] = mode
 
     user_item["updatedAt"] = int(time.time())
     _table.put_item(Item=user_item)

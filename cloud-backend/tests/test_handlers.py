@@ -281,12 +281,22 @@ class TestAuthHandler(unittest.TestCase):
                 {
                     "requestContext": {"http": {"method": "PUT", "path": "/prod/auth/profile"}},
                     "headers": {"Authorization": f"Bearer {token}"},
-                    "body": json.dumps({"displayName": "Yaswanth", "alarmLeadMinutes": 5}),
+                    "body": json.dumps(
+                        {
+                            "displayName": "Yaswanth",
+                            "alarmLeadMinutes": 5,
+                            "accentColorHex": "#38bdf8",
+                            "mailCalendarMode": "api_key",
+                        }
+                    ),
                 },
                 None,
             )
             self.assertEqual(prof_resp["statusCode"], 200)
-            self.assertEqual(json.loads(prof_resp["body"])["profile"]["displayName"], "Yaswanth")
+            prof_data = json.loads(prof_resp["body"])["profile"]
+            self.assertEqual(prof_data["displayName"], "Yaswanth")
+            self.assertEqual(prof_data["accentColorHex"], "#38BDF8")
+            self.assertEqual(prof_data["mailCalendarMode"], "api_key")
 
             # User profile record must not have 24h ttl so accounts persist
             self.assertNotIn("ttl", store[("USER#yash_01", "PROFILE")])

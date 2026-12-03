@@ -255,7 +255,9 @@ class AuthRepository(private val vault: SecureVault) {
                     .put("displayName", cleanName)
                     .put("activeProfile", preferences.activeProfile)
                     .put("alarmLeadMinutes", preferences.alarmLeadMinutes)
-                    .put("autoOpenMeetingLink", preferences.autoOpenMeetingLink),
+                    .put("autoOpenMeetingLink", preferences.autoOpenMeetingLink)
+                    .put("accentColorHex", preferences.accentColorHex)
+                    .put("mailCalendarMode", preferences.mailCalendarMode),
                 bearerToken = current.sessionToken,
             )
         }

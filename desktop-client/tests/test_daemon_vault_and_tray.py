@@ -308,8 +308,17 @@ class TestMeetingDaemonAndKillSwitch(unittest.TestCase):
 
             prof.display_name = "Yaswanth T"
             prof.alarm_lead_minutes = 5
+            prof.accent_color_hex = "#A855F7"
+            prof.mail_calendar_mode = "api_key"
             updated = client.update_profile(prof)
             self.assertEqual(updated.display_name, "Yaswanth T")
+            self.assertEqual(updated.accent_color_hex, "#A855F7")
+            self.assertEqual(updated.mail_calendar_mode, "api_key")
+
+            from ui.branding import render_circular_avatar, render_logo_image
+
+            self.assertEqual(render_logo_image(64, "#A855F7").size, (64, 64))
+            self.assertEqual(render_circular_avatar(None, "Yaswanth", 48, "#A855F7").size, (48, 48))
 
             code = client.request_password_reset("yaswanth@example.com")
             self.assertIsNotNone(code)
