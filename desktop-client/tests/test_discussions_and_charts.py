@@ -1,0 +1,62 @@
+"""Unit tests for local DiscussionsStore and analytics charts."""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+DESKTOP_ROOT = Path(__file__).resolve().parents[1]
+if str(DESKTOP_ROOT) not in sys.path:
+    sys.path.insert(0, str(DESKTOP_ROOT))
+
+from storage.discussions_store import DiscussionsStore  # noqa: E402
+
+
+class TestDiscussionsStore(unittest.TestCase):
+    def test_create_append_analytics_and_delete_local_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            store = DiscussionsStore(
+                db_path=tmp / "discussions.db",
+                files_dir=tmp / "discussions",
+            )
+
+            rec1 = store.create_discussion(
+                user_id="yash_01",
+                title="DP on Trees Practice",
+                category="CODING_MENTOR",
+                initial_message="Walk me through tree rerooting.",
+            )
+            store.append_message(rec1.discussion_id, "assistant", "Start with subtree sizes.")
+            store.create_discussion(
+                user_id="yash_01",
+                title="Internship Sync",
+                category="MEETING_INVITE",
+                initial_message="Prepare questions for team.",
+            )
+
+            json_file = Path(rec1.file_path)
+            md_file = json_file.with_suffix(".md")
+            self.assertTrue(json_file.is_file())
+            self.assertTrue(md_file.is_file())
+            parsed = json.loads(json_file.read_text(encoding="utf-8"))
+            self.assertEqual(len(parsed["messages"]), 2)
+
+            analytics = store.get_analytics("yash_01")
+            self.assertEqual(analytics["totalDiscussions"], 2)
+            self.assertEqual(analytics["totalMessages"], 3)
+            self.assertEqual(analytics["byCategory"]["CODING_MENTOR"], 1)
+            self.assertEqual(analytics["byCategory"]["MEETING_INVITE"], 1)
+            self.assertEqual(len(analytics["last7Days"]), 7)
+
+            store.delete_discussion(rec1.discussion_id)
+            self.assertFalse(json_file.is_file())
+            self.assertFalse(md_file.is_file())
+            self.assertEqual(store.get_analytics("yash_01")["totalDiscussions"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

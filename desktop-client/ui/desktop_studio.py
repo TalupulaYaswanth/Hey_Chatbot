@@ -37,7 +37,9 @@ from security.vault import (  # noqa: E402
     KEY_WEBSOCKET_URL,
     SecretVault,
 )
+from storage.discussions_store import DISCUSSION_CATEGORIES, DiscussionsStore  # noqa: E402
 from ui.branding import render_circular_avatar, render_logo_image  # noqa: E402
+from ui.charts import draw_bar_chart, draw_donut_chart  # noqa: E402
 from voice.wake_word import WakeWordGate  # noqa: E402
 
 BG_DARK = "#070B14"
@@ -238,6 +240,7 @@ class HeyChatbotDesktopStudio:
         self.on_kill_switch = on_kill_switch
         self.on_authenticated_cb = on_authenticated
         self.on_logged_out_cb = on_logged_out
+        self.discussions_store = DiscussionsStore()
 
         self.root = tk.Tk()
         self.root.title("Hey Chatbot - AI Co-Pilot Studio")
@@ -612,6 +615,7 @@ class HeyChatbotDesktopStudio:
 
         nav_items = [
             ("Siri / Gravity Co-Pilot", "copilot"),
+            ("Discussions & Charts", "discussions"),
             ("Meetings & Alarms", "meetings"),
             ("Mail & Calendar (2 Options)", "oauth"),
             ("Profile, Photo & Colors", "profile"),
@@ -716,6 +720,185 @@ class HeyChatbotDesktopStudio:
                     padx=16,
                     pady=9,
                 ).pack(side="left")
+
+            elif page == "discussions":
+                analytics = self.discussions_store.get_analytics(profile.user_id)
+                tk.Label(
+                    content,
+                    text="Local Discussions & Analytics Charts",
+                    font=("Segoe UI", 17, "bold"),
+                    bg=BG_DARK,
+                    fg=FG_PRIMARY,
+                ).pack(anchor="w")
+                tk.Label(
+                    content,
+                    text=f"Saved locally at: {analytics['storageDir']}",
+                    font=("Segoe UI", 8),
+                    bg=BG_DARK,
+                    fg=FG_MUTED,
+                ).pack(anchor="w", pady=(2, 10))
+
+                # KPI Row
+                kpi_row = tk.Frame(content, bg=BG_DARK)
+                kpi_row.pack(fill="x", pady=(0, 10))
+                for k_label, k_val in [
+                    ("Total Discussions", str(analytics["totalDiscussions"])),
+                    ("Total Messages", str(analytics["totalMessages"])),
+                    ("Synced Meetings", str(len(self.tool_ctx.upcoming_meetings))),
+                ]:
+                    kc = tk.Frame(
+                        kpi_row,
+                        bg=CARD_BG,
+                        padx=14,
+                        pady=8,
+                        highlightbackground=BORDER_COLOR,
+                        highlightthickness=1,
+                    )
+                    kc.pack(side="left", expand=True, fill="x", padx=3)
+                    tk.Label(kc, text=k_val, font=("Segoe UI", 14, "bold"), bg=CARD_BG, fg=accent).pack(anchor="w")
+                    tk.Label(kc, text=k_label, font=("Segoe UI", 8), bg=CARD_BG, fg=FG_MUTED).pack(anchor="w")
+
+                # Customizable Chart View Selector
+                chart_mode_v = tk.StringVar(value="both")
+                ctrl_row = tk.Frame(content, bg=BG_DARK)
+                ctrl_row.pack(fill="x", pady=(0, 8))
+                tk.Label(ctrl_row, text="Chart Layout:", bg=BG_DARK, fg=FG_MUTED, font=("Segoe UI", 8, "bold")).pack(
+                    side="left", padx=(0, 8)
+                )
+                charts_holder = tk.Frame(content, bg=BG_DARK)
+                charts_holder.pack(fill="x", pady=(0, 10))
+
+                def _draw_charts() -> None:
+                    for cw in charts_holder.winfo_children():
+                        cw.destroy()
+                    mode = chart_mode_v.get()
+                    if mode in ("both", "bar"):
+                        c_bar = tk.Canvas(
+                            charts_holder,
+                            width=320,
+                            height=185,
+                            bg=CARD_BG,
+                            highlightbackground=BORDER_COLOR,
+                            highlightthickness=1,
+                        )
+                        c_bar.pack(side="left", expand=True, fill="x", padx=(0, 6))
+                        draw_bar_chart(
+                            c_bar,
+                            analytics["last7Days"],
+                            accent_hex=accent,
+                            title="7-Day Discussion Activity",
+                        )
+                    if mode in ("both", "donut"):
+                        c_donut = tk.Canvas(
+                            charts_holder,
+                            width=320,
+                            height=185,
+                            bg=CARD_BG,
+                            highlightbackground=BORDER_COLOR,
+                            highlightthickness=1,
+                        )
+                        c_donut.pack(side="left", expand=True, fill="x")
+                        draw_donut_chart(
+                            c_donut,
+                            analytics["byCategory"],
+                            accent_hex=accent,
+                            title="Discussions by Category",
+                        )
+
+                for c_lbl, c_val in [("Both Charts", "both"), ("Bar Only", "bar"), ("Donut Only", "donut")]:
+                    tk.Button(
+                        ctrl_row,
+                        text=c_lbl,
+                        command=lambda v=c_val: (chart_mode_v.set(v), _draw_charts()),
+                        bg=CARD_BG,
+                        fg=FG_PRIMARY,
+                        relief="flat",
+                        font=("Segoe UI", 8, "bold"),
+                        padx=10,
+                        pady=4,
+                    ).pack(side="left", padx=2)
+                _draw_charts()
+
+                # New Local Discussion Form
+                new_card = tk.Frame(
+                    content,
+                    bg=CARD_BG,
+                    padx=12,
+                    pady=10,
+                    highlightbackground=BORDER_COLOR,
+                    highlightthickness=1,
+                )
+                new_card.pack(fill="x", pady=(0, 8))
+                title_v = tk.StringVar()
+                cat_v = tk.StringVar(value="CODING_MENTOR")
+                note_v = tk.StringVar()
+
+                r1 = tk.Frame(new_card, bg=CARD_BG)
+                r1.pack(fill="x", pady=(0, 6))
+                tk.Entry(r1, textvariable=title_v, bg=INPUT_BG, fg=FG_PRIMARY, relief="flat", width=30).pack(
+                    side="left", expand=True, fill="x", ipady=4, padx=(0, 6)
+                )
+                tk.OptionMenu(r1, cat_v, *DISCUSSION_CATEGORIES).pack(side="left")
+
+                r2 = tk.Frame(new_card, bg=CARD_BG)
+                r2.pack(fill="x")
+                tk.Entry(r2, textvariable=note_v, bg=INPUT_BG, fg=FG_PRIMARY, relief="flat").pack(
+                    side="left", expand=True, fill="x", ipady=4, padx=(0, 6)
+                )
+
+                def _save_discussion() -> None:
+                    if not title_v.get().strip():
+                        messagebox.showwarning("Missing Title", "Enter a title for this discussion.")
+                        return
+                    self.discussions_store.create_discussion(
+                        user_id=profile.user_id,
+                        title=title_v.get().strip(),
+                        category=cat_v.get(),
+                        initial_message=note_v.get().strip(),
+                    )
+                    _render_content()
+
+                tk.Button(
+                    r2,
+                    text="Save Local Discussion",
+                    command=_save_discussion,
+                    bg=accent,
+                    fg="#05130D",
+                    relief="flat",
+                    font=("Segoe UI", 8, "bold"),
+                    padx=10,
+                    pady=5,
+                ).pack(side="left")
+
+                # Recent Saved Discussions List
+                for rec in self.discussions_store.list_discussions(profile.user_id)[:4]:
+                    dc = tk.Frame(
+                        content,
+                        bg=CARD_BG,
+                        padx=12,
+                        pady=6,
+                        highlightbackground=BORDER_COLOR,
+                        highlightthickness=1,
+                    )
+                    dc.pack(fill="x", pady=2)
+                    tk.Label(
+                        dc,
+                        text=f"[{rec.category}] {rec.title} ({len(rec.messages)} msgs)",
+                        font=("Segoe UI", 9, "bold"),
+                        bg=CARD_BG,
+                        fg=FG_PRIMARY,
+                    ).pack(side="left")
+                    tk.Button(
+                        dc,
+                        text="Delete",
+                        command=lambda did=rec.discussion_id: (self.discussions_store.delete_discussion(did), _render_content()),
+                        bg=DANGER,
+                        fg=FG_PRIMARY,
+                        relief="flat",
+                        font=("Segoe UI", 7, "bold"),
+                        padx=6,
+                        pady=2,
+                    ).pack(side="right")
 
             elif page == "meetings":
                 tk.Label(

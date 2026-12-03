@@ -3,6 +3,9 @@ package com.heychatbot.mobile.network
 import com.heychatbot.mobile.alarms.MeetingAlarmScheduler
 import com.heychatbot.mobile.overlay.ScreenGrabAnalyzer
 import com.heychatbot.mobile.security.AuthRepository
+import com.heychatbot.mobile.storage.DiscussionMessage
+import com.heychatbot.mobile.storage.DiscussionRecord
+import com.heychatbot.mobile.storage.DiscussionsStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -69,5 +72,42 @@ class AwsWebSocketClientTest {
         val hash = AuthRepository.hashPassword("MySecretPass123")
         assertTrue(AuthRepository.verifyPassword("MySecretPass123", hash))
         assertFalse(AuthRepository.verifyPassword("WrongPassword", hash))
+    }
+
+    @Test
+    fun discussionAnalyticsComputes7DayCountsAndCategories() {
+        val today = java.time.LocalDate.of(2026, 12, 3)
+        val tsToday = today.atStartOfDay().toEpochSecond(java.time.ZoneOffset.UTC) + 3600
+        val records = listOf(
+            DiscussionRecord(
+                discussionId = "d1",
+                userId = "u1",
+                title = "Graphs",
+                category = "CODING_MENTOR",
+                messages = listOf(DiscussionMessage("user", "Hi", "2026-12-03T01:00:00Z")),
+                createdAt = tsToday,
+                updatedAt = tsToday,
+                filePath = "/tmp/d1.json",
+            ),
+            DiscussionRecord(
+                discussionId = "d2",
+                userId = "u1",
+                title = "Placement",
+                category = "INTERNSHIP_URGENT",
+                messages = listOf(
+                    DiscussionMessage("user", "Prep", "2026-12-03T01:00:00Z"),
+                    DiscussionMessage("assistant", "Ready", "2026-12-03T01:01:00Z"),
+                ),
+                createdAt = tsToday,
+                updatedAt = tsToday,
+                filePath = "/tmp/d2.json",
+            ),
+        )
+        val analytics = DiscussionsStore.computeAnalytics(records, storageDir = "/tmp", today = today)
+        assertEquals(2, analytics.totalDiscussions)
+        assertEquals(3, analytics.totalMessages)
+        assertEquals(1, analytics.byCategory["CODING_MENTOR"])
+        assertEquals(1, analytics.byCategory["INTERNSHIP_URGENT"])
+        assertEquals(2, analytics.last7Days["2026-12-03"])
     }
 }

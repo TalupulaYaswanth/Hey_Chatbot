@@ -41,6 +41,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Notifications
@@ -102,6 +103,8 @@ import com.heychatbot.mobile.security.AuthRepository
 import com.heychatbot.mobile.security.MobileUserSession
 import com.heychatbot.mobile.security.SecureVault
 import com.heychatbot.mobile.security.UserAlarmPreferences
+import com.heychatbot.mobile.storage.DiscussionsStore
+import com.heychatbot.mobile.ui.ChartsAndDiscussionsTab
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -607,6 +610,7 @@ private fun AuthenticatedDrawerWorkspace(
 
     val alerts = remember { mutableStateListOf<TriageAlert>() }
     val meetings = remember { mutableStateListOf<CalendarMeeting>() }
+    val discussionsStore = remember(context) { DiscussionsStore(context) }
 
     ModalNavigationDrawer(
         drawerState = drawerState,
@@ -663,6 +667,7 @@ private fun AuthenticatedDrawerWorkspace(
 
                 val navItems = listOf(
                     Triple(0, "Dashboard", Icons.Default.Home),
+                    Triple(4, "Discussions & Charts", Icons.Default.Info),
                     Triple(1, "Permissions & Mail/Calendar", Icons.Default.Lock),
                     Triple(2, "Alarms & Sound Orb", Icons.Default.Notifications),
                     Triple(3, "Profile, Photo & Colors", Icons.Default.AccountCircle),
@@ -851,6 +856,13 @@ private fun AuthenticatedDrawerWorkspace(
                             onSessionUpdated(newSession)
                         },
                         onLoggedOut = onLoggedOut,
+                    )
+
+                    4 -> ChartsAndDiscussionsTab(
+                        userId = session.userId,
+                        store = discussionsStore,
+                        primaryAccent = primaryAccent,
+                        syncedMeetingsCount = meetings.size,
                     )
                 }
             }
