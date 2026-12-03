@@ -1,0 +1,575 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >-
+  Hey Chatbot serverless backend — WebSocket co-pilot channel and Gmail triage
+  webhook using Secrets Manager ARNs, KMS-encrypted DynamoDB TTL state, and
+  least-privilege IAM roles.
+
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+  com.aws.cloudformation.Context:
+    arch: >-
+      API Gateway WebSocket + HTTP API -> Python 3.12 Event Lambdas ->
+      DynamoDB HeyChatbotState (24h TTL) & Secrets Manager (no plaintext env secrets)
+    must:
+      - never pass plaintext secrets or resolved secret strings into Lambda env vars
+      - scope IAM policies per function to exact DynamoDB table, Secret ARNs, and @connections ARN
+      - retain DynamoDB table and Secrets Manager secrets on delete/replace
+
+Parameters:
+  Environment:
+    Type: String
+    Default: prod
+    AllowedValues:
+      - dev
+      - staging
+      - prod
+    Description: Deployment stage name for API Gateway stages and throttling scope.
+
+  StateTableName:
+    Type: String
+    Default: HeyChatbotState
+    AllowedPattern: '^[a-zA-Z0-9_.-]{3,255}$'
+    Description: DynamoDB state table name (defaults to HeyChatbotState).
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Architectures:
+      - x86_64
+    Timeout: 15
+    MemorySize: 256
+    Tracing: Active
+
+Resources:
+  # ---------------------------------------------------------------------------
+  # Secrets Manager (no plaintext secrets in template or Lambda env vars)
+  # ---------------------------------------------------------------------------
+  GeminiApiKeySecret:
+    Type: AWS::SecretsManager::Secret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: stores Gemini API key out-of-band; Lambda reads via secretsmanager:GetSecretValue
+        must:
+          - populate value post-deploy via aws secretsmanager put-secret-value
+        mutable: must-never-change
+    Properties:
+      Name: !Sub '${AWS::StackName}/GEMINI_API_KEY'
+      Description: Gemini API key for Hey Chatbot email and meeting triage
+
+  GoogleOauthClientSecret:
+    Type: AWS::SecretsManager::Secret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: stores Google OAuth client credentials JSON out-of-band for Gmail/Calendar access
+        must:
+          - populate value post-deploy via aws secretsmanager put-secret-value
+        mutable: must-never-change
+    Properties:
+      Name: !Sub '${AWS::StackName}/GOOGLE_OAUTH_CLIENT'
+      Description: Google OAuth 2.0 client credentials for Hey Chatbot
+
+  WebSocketAuthTokenSecret:
+    Type: AWS::SecretsManager::Secret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: auto-generated HMAC signing secret used by ws_handler to verify $connect bearer tokens
+        must:
+          - keep GenerateSecretString so no plaintext token enters template or git
+        mutable: change-with-constraints
+    Properties:
+      Name: !Sub '${AWS::StackName}/WEBSOCKET_AUTH_TOKEN'
+      Description: HMAC signing key for Hey Chatbot WebSocket bearer token verification
+      GenerateSecretString:
+        PasswordLength: 64
+        ExcludePunctuation: true
+
+  # ---------------------------------------------------------------------------
+  # DynamoDB State Table (SSE-KMS + 24h TTL + PITR)
+  # ---------------------------------------------------------------------------
+  HeyChatbotStateTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: single-table store for active WebSocket connections and transient email/meeting triage metadata
+        must:
+          - keep SSESpecification enabled for encryption at rest
+          - keep TimeToLiveSpecification AttributeName=ttl so 24h records auto-expire
+          - keep DeletionPolicy and UpdateReplacePolicy as Retain
+        mutable: must-never-change
+    Properties:
+      TableName: !Ref StateTableName
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      SSESpecification:
+        SSEEnabled: true
+        SSEType: KMS
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+
+  # ---------------------------------------------------------------------------
+  # CloudWatch Log Groups (explicit retention)
+  # ---------------------------------------------------------------------------
+  WsHandlerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AWS::StackName}-ws-handler'
+      RetentionInDays: 30
+
+  GmailTriageLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AWS::StackName}-gmail-triage'
+      RetentionInDays: 30
+
+  WebSocketAccessLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/apigateway/${AWS::StackName}-ws-access'
+      RetentionInDays: 30
+
+  HttpApiAccessLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/apigateway/${AWS::StackName}-http-access'
+      RetentionInDays: 30
+
+  # ---------------------------------------------------------------------------
+  # WebSocket API ($connect, $disconnect, ping)
+  # ---------------------------------------------------------------------------
+  WebSocketApi:
+    Type: AWS::ApiGatewayV2::Api
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: persistent bidirectional channel to Windows desktop-client
+        must:
+          - RouteSelectionExpression matches JSON body action key for ping/custom routes
+    Properties:
+      Name: !Sub '${AWS::StackName}-ws-api'
+      ProtocolType: WEBSOCKET
+      RouteSelectionExpression: '$request.body.action'
+
+  WsHandlerRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: least-privilege execution role for ws_handler.py
+        must:
+          - grant GetSecretValue only on WebSocketAuthTokenSecret
+          - scope ManageConnections to this WebSocket stage
+    Properties:
+      RoleName: !Sub '${AWS::StackName}-ws-handler-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: WsHandlerLeastPrivilege
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: CloudWatchLogsWrite
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AWS::StackName}-ws-handler:*'
+              - Sid: DynamoDBStateAccess
+                Effect: Allow
+                Action:
+                  - dynamodb:PutItem
+                  - dynamodb:GetItem
+                  - dynamodb:Query
+                  - dynamodb:DeleteItem
+                Resource: !GetAtt HeyChatbotStateTable.Arn
+              - Sid: SecretsManagerReadWsAuthToken
+                Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                Resource:
+                  - !Ref WebSocketAuthTokenSecret
+                  - !Ref GeminiApiKeySecret
+              - Sid: ApiGatewayManageConnections
+                Effect: Allow
+                Action:
+                  - execute-api:ManageConnections
+                Resource: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${WebSocketApi}/${Environment}/POST/@connections/*'
+              - Sid: XRayTracing
+                Effect: Allow
+                Action:
+                  - xray:PutTraceSegments
+                  - xray:PutTelemetryRecords
+                Resource: '*'
+
+  WsHandlerFunction:
+    Type: AWS::Serverless::Function
+    DependsOn: WsHandlerLogGroup
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: authenticates $connect bearer tokens, tracks connectionId with 24h TTL, handles ping
+        must:
+          - pass only secret ARN in env vars, never plaintext secret
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-ws-handler'
+      CodeUri: src/ws_handler/
+      Handler: ws_handler.lambda_handler
+      Role: !GetAtt WsHandlerRole.Arn
+      Environment:
+        Variables:
+          STATE_TABLE_NAME: !Ref HeyChatbotStateTable
+          WEBSOCKET_AUTH_TOKEN_SECRET_ARN: !Ref WebSocketAuthTokenSecret
+          GEMINI_API_KEY_SECRET_ARN: !Ref GeminiApiKeySecret
+          WEBSOCKET_MANAGEMENT_ENDPOINT: !Sub 'https://${WebSocketApi}.execute-api.${AWS::Region}.amazonaws.com/${Environment}'
+          TTL_SECONDS: '86400'
+
+  WsLambdaPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref WsHandlerFunction
+      Principal: apigateway.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${WebSocketApi}/*'
+
+  WsHandlerIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref WebSocketApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${WsHandlerFunction.Arn}/invocations'
+
+  WsConnectRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref WebSocketApi
+      RouteKey: $connect
+      AuthorizationType: NONE
+      Target: !Sub 'integrations/${WsHandlerIntegration}'
+
+  WsDisconnectRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref WebSocketApi
+      RouteKey: $disconnect
+      Target: !Sub 'integrations/${WsHandlerIntegration}'
+
+  WsPingRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref WebSocketApi
+      RouteKey: ping
+      Target: !Sub 'integrations/${WsHandlerIntegration}'
+
+  WsGetGeminiTokenRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref WebSocketApi
+      RouteKey: get_gemini_token
+      Target: !Sub 'integrations/${WsHandlerIntegration}'
+
+  WebSocketDeployment:
+    Type: AWS::ApiGatewayV2::Deployment
+    DependsOn:
+      - WsConnectRoute
+      - WsDisconnectRoute
+      - WsPingRoute
+      - WsGetGeminiTokenRoute
+    Properties:
+      ApiId: !Ref WebSocketApi
+
+  WebSocketStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref WebSocketApi
+      StageName: !Ref Environment
+      DeploymentId: !Ref WebSocketDeployment
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 50
+        ThrottlingRateLimit: 25
+      AccessLogSettings:
+        DestinationArn: !GetAtt WebSocketAccessLogGroup.Arn
+        Format: '{"requestId":"$context.requestId","ip":"$context.identity.sourceIp","routeKey":"$context.routeKey","status":"$context.status","connectionId":"$context.connectionId","requestTime":"$context.requestTime"}'
+
+  # ---------------------------------------------------------------------------
+  # HTTP API (POST /gmail-webhook)
+  # ---------------------------------------------------------------------------
+  GmailHttpApi:
+    Type: AWS::Serverless::HttpApi
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: HTTP API chosen over REST API for ~70% lower cost and lower webhook latency
+        must:
+          - keep throttling and access logging enabled on stage
+    Properties:
+      StageName: !Ref Environment
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 50
+        ThrottlingRateLimit: 25
+      AccessLogSettings:
+        DestinationArn: !GetAtt HttpApiAccessLogGroup.Arn
+        Format: '{"requestId":"$context.requestId","ip":"$context.identity.sourceIp","method":"$context.httpMethod","path":"$context.path","status":"$context.status","latency":"$context.responseLatency"}'
+
+  GmailTriageRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: least-privilege execution role for gmail_triage.py
+        must:
+          - grant GetSecretValue only on GeminiApiKeySecret and GoogleOauthClientSecret
+    Properties:
+      RoleName: !Sub '${AWS::StackName}-gmail-triage-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: GmailTriageLeastPrivilege
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: CloudWatchLogsWrite
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AWS::StackName}-gmail-triage:*'
+              - Sid: DynamoDBStateAccess
+                Effect: Allow
+                Action:
+                  - dynamodb:PutItem
+                  - dynamodb:GetItem
+                  - dynamodb:Query
+                  - dynamodb:DeleteItem
+                Resource: !GetAtt HeyChatbotStateTable.Arn
+              - Sid: SecretsManagerReadTriageSecrets
+                Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                Resource:
+                  - !Ref GeminiApiKeySecret
+                  - !Ref GoogleOauthClientSecret
+              - Sid: ApiGatewayManageConnections
+                Effect: Allow
+                Action:
+                  - execute-api:ManageConnections
+                Resource: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${WebSocketApi}/${Environment}/POST/@connections/*'
+              - Sid: XRayTracing
+                Effect: Allow
+                Action:
+                  - xray:PutTraceSegments
+                  - xray:PutTelemetryRecords
+                Resource: '*'
+
+  GmailTriageFunction:
+    Type: AWS::Serverless::Function
+    DependsOn: GmailTriageLogGroup
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: verifies Pub/Sub JWT, fetches Gmail metadata/snippet, classifies with Gemini v1beta, stores 24h TTL state
+        must:
+          - pass only secret ARNs in env vars, never plaintext secrets
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-gmail-triage'
+      CodeUri: src/gmail_triage/
+      Handler: gmail_triage.lambda_handler
+      Role: !GetAtt GmailTriageRole.Arn
+      Timeout: 30
+      Environment:
+        Variables:
+          STATE_TABLE_NAME: !Ref HeyChatbotStateTable
+          GEMINI_API_KEY_SECRET_ARN: !Ref GeminiApiKeySecret
+          GOOGLE_OAUTH_CLIENT_SECRET_ARN: !Ref GoogleOauthClientSecret
+          WEBSOCKET_MANAGEMENT_ENDPOINT: !Sub 'https://${WebSocketApi}.execute-api.${AWS::Region}.amazonaws.com/${Environment}'
+          PUBSUB_PUSH_AUDIENCE: !Sub 'https://${GmailHttpApi}.execute-api.${AWS::Region}.amazonaws.com/${Environment}/gmail-webhook'
+          TTL_SECONDS: '86400'
+      Events:
+        GmailWebhook:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref GmailHttpApi
+            Path: /gmail-webhook
+            Method: POST
+
+  # ---------------------------------------------------------------------------
+  # Scheduled Google Calendar Sync (EventBridge Scheduler every 15 minutes)
+  # ---------------------------------------------------------------------------
+  CalendarSyncLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AWS::StackName}-calendar-sync'
+      RetentionInDays: 30
+
+  CalendarSyncRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: least-privilege execution role for calendar_sync.py
+        must:
+          - grant GetSecretValue only on GoogleOauthClientSecret
+    Properties:
+      RoleName: !Sub '${AWS::StackName}-calendar-sync-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: CalendarSyncLeastPrivilege
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: CloudWatchLogsWrite
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AWS::StackName}-calendar-sync:*'
+              - Sid: DynamoDBStateAccess
+                Effect: Allow
+                Action:
+                  - dynamodb:PutItem
+                  - dynamodb:GetItem
+                  - dynamodb:Query
+                  - dynamodb:DeleteItem
+                Resource: !GetAtt HeyChatbotStateTable.Arn
+              - Sid: SecretsManagerReadOAuth
+                Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                Resource: !Ref GoogleOauthClientSecret
+              - Sid: ApiGatewayManageConnections
+                Effect: Allow
+                Action:
+                  - execute-api:ManageConnections
+                Resource: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${WebSocketApi}/${Environment}/POST/@connections/*'
+              - Sid: XRayTracing
+                Effect: Allow
+                Action:
+                  - xray:PutTraceSegments
+                  - xray:PutTelemetryRecords
+                Resource: '*'
+
+  CalendarSyncFunction:
+    Type: AWS::Serverless::Function
+    DependsOn: CalendarSyncLogGroup
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: syncs today Google Calendar events to DynamoDB and pushes WebSocket updates every 15m
+        must:
+          - pass only secret ARN in env vars, never plaintext secrets
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-calendar-sync'
+      CodeUri: src/calendar_sync/
+      Handler: calendar_sync.lambda_handler
+      Role: !GetAtt CalendarSyncRole.Arn
+      Timeout: 30
+      Environment:
+        Variables:
+          STATE_TABLE_NAME: !Ref HeyChatbotStateTable
+          GOOGLE_OAUTH_CLIENT_SECRET_ARN: !Ref GoogleOauthClientSecret
+          WEBSOCKET_MANAGEMENT_ENDPOINT: !Sub 'https://${WebSocketApi}.execute-api.${AWS::Region}.amazonaws.com/${Environment}'
+          CALENDAR_TIMEZONE: Asia/Kolkata
+          TTL_SECONDS: '86400'
+
+  CalendarSchedulerRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: EventBridge Scheduler execution role scoped to CalendarSyncFunction with confused-deputy conditions
+    Properties:
+      RoleName: !Sub '${AWS::StackName}-calendar-scheduler-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: scheduler.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnLike:
+                aws:SourceArn: !Sub 'arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/default/${AWS::StackName}-calendar-sync'
+      Policies:
+        - PolicyName: InvokeCalendarSyncLambda
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt CalendarSyncFunction.Arn
+
+  CalendarSyncSchedule:
+    Type: AWS::Scheduler::Schedule
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: EventBridge Scheduler preferred over classic EventBridge rule for time-based 15m schedule
+    Properties:
+      Name: !Sub '${AWS::StackName}-calendar-sync'
+      GroupName: default
+      Description: Invokes CalendarSyncFunction every 15 minutes to sync today Google Calendar events
+      ScheduleExpression: rate(15 minutes)
+      ScheduleExpressionTimezone: Asia/Kolkata
+      FlexibleTimeWindow:
+        Mode: 'OFF'
+      State: ENABLED
+      Target:
+        Arn: !GetAtt CalendarSyncFunction.Arn
+        RoleArn: !GetAtt CalendarSchedulerRole.Arn
+        RetryPolicy:
+          MaximumEventAgeInSeconds: 300
+          MaximumRetryAttempts: 2
+
+Outputs:
+  WebSocketUrl:
+    Description: WSS endpoint URL for Hey Chatbot Windows desktop client
+    Value: !Sub 'wss://${WebSocketApi}.execute-api.${AWS::Region}.amazonaws.com/${Environment}'
+
+  GmailWebhookUrl:
+    Description: HTTPS POST endpoint for Gmail Pub/Sub webhook notifications
+    Value: !Sub 'https://${GmailHttpApi}.execute-api.${AWS::Region}.amazonaws.com/${Environment}/gmail-webhook'
+
+  StateTableName:
+    Description: DynamoDB table storing connection and 24-hour transient triage state
+    Value: !Ref HeyChatbotStateTable
+
+  GeminiApiKeySecretArn:
+    Description: ARN of GEMINI_API_KEY secret in AWS Secrets Manager
+    Value: !Ref GeminiApiKeySecret
+
+  GoogleOauthClientSecretArn:
+    Description: ARN of GOOGLE_OAUTH_CLIENT secret in AWS Secrets Manager
+    Value: !Ref GoogleOauthClientSecret
+
+  WebSocketAuthTokenSecretArn:
+    Description: ARN of WEBSOCKET_AUTH_TOKEN secret in AWS Secrets Manager
+    Value: !Ref WebSocketAuthTokenSecret

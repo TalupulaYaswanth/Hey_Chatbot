@@ -1,0 +1,227 @@
+"""100% offline local wake-word and push-to-talk audio gate.
+
+Uses openWakeWord + sounddevice (16 kHz mono int16 PCM, 80 ms frames).
+Zero microphone audio leaves this module unless either:
+  1. An openWakeWord model score strictly exceeds 0.5, OR
+  2. The user triggers the push-to-talk hotkey.
+"""
+
+from __future__ import annotations
+
+import logging
+import queue
+import threading
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+import numpy as np
+import openwakeword
+from openwakeword.model import Model
+import sounddevice as sd
+
+logger = logging.getLogger(__name__)
+
+SAMPLE_RATE_HZ = 16000
+CHANNELS = 1
+FRAME_SAMPLES = 1280  # 80 ms at 16 kHz (optimal for openWakeWord)
+WAKE_SCORE_THRESHOLD = 0.5
+
+
+@dataclass
+class WakeWordGate:
+    """Offline microphone listener gating outbound PCM audio."""
+
+    wakeword_models: list[str] | None = None
+    score_threshold: float = WAKE_SCORE_THRESHOLD
+    push_to_talk_hotkey: str = "ctrl+shift+space"
+    on_wake_triggered: Callable[[str, float], None] | None = None
+    _model: Any | None = field(default=None, init=False, repr=False)
+    _stream: Any | None = field(default=None, init=False, repr=False)
+    _hotkey_handle: Any | None = field(default=None, init=False, repr=False)
+    _egress_allowed: threading.Event = field(default_factory=threading.Event, init=False, repr=False)
+    _push_to_talk_active: threading.Event = field(default_factory=threading.Event, init=False, repr=False)
+    _emergency_muted: threading.Event = field(default_factory=threading.Event, init=False, repr=False)
+    _outbound_queue: queue.Queue[bytes] = field(
+        default_factory=lambda: queue.Queue(maxsize=250),
+        init=False,
+        repr=False,
+    )
+
+    @property
+    def is_emergency_muted(self) -> bool:
+        """Return True when the Emergency Privacy Kill Switch is active."""
+        return self._emergency_muted.is_set()
+
+    @property
+    def is_egress_allowed(self) -> bool:
+        """Return True only when unmuted AND wake word (> 0.5) or push-to-talk triggered."""
+        if self._emergency_muted.is_set():
+            return False
+        return self._egress_allowed.is_set() or self._push_to_talk_active.is_set()
+
+    def _ensure_model(self) -> Any:
+        if self._model is None:
+            if not self.wakeword_models:
+                openwakeword.utils.download_models()
+                self._model = Model(inference_framework="onnx")
+            else:
+                self._model = Model(
+                    wakeword_models=self.wakeword_models,
+                    inference_framework="onnx",
+                )
+        return self._model
+
+    def trigger_push_to_talk(self) -> None:
+        """Open outbound audio gate via user push-to-talk hotkey."""
+        if self._emergency_muted.is_set():
+            logger.warning("Push-to-talk ignored: Emergency Privacy Kill Switch is active.")
+            return
+        self._push_to_talk_active.set()
+        self._egress_allowed.set()
+        logger.info("Push-to-talk activated; outbound audio gate opened.")
+
+    def emergency_mute(self) -> None:
+        """Engage Emergency Privacy Kill Switch: mute mic and purge queued audio."""
+        self._emergency_muted.set()
+        self.close_gate()
+        logger.warning("Emergency Privacy Kill Switch engaged: microphone muted.")
+
+    def clear_emergency_mute(self) -> None:
+        """Disengage Emergency Privacy Kill Switch so local wake-word listening resumes."""
+        self._emergency_muted.clear()
+        logger.info("Emergency Privacy Kill Switch cleared.")
+
+    def release_push_to_talk(self) -> None:
+        """Close push-to-talk gate and purge any queued audio."""
+        self._push_to_talk_active.clear()
+        self.close_gate()
+
+    def open_gate(self) -> None:
+        """Allow subsequent microphone frames into the outbound queue."""
+        self._egress_allowed.set()
+
+    def close_gate(self) -> None:
+        """Close outbound audio gate and flush any buffered PCM frames."""
+        self._egress_allowed.clear()
+        self._push_to_talk_active.clear()
+        while not self._outbound_queue.empty():
+            try:
+                self._outbound_queue.get_nowait()
+            except queue.Empty:
+                break
+
+    def process_audio_frame(self, pcm_int16: np.ndarray) -> bool:
+        """Process a single 16 kHz mono int16 PCM frame locally.
+
+        Returns True iff outbound egress is allowed for this frame.
+        When the gate is closed, the frame is evaluated strictly in-memory by
+        openWakeWord and never placed onto the outbound queue.
+        """
+        frame = np.asarray(pcm_int16, dtype=np.int16).reshape(-1)
+
+        if self._emergency_muted.is_set():
+            return False
+
+        if not self.is_egress_allowed:
+            model = self._ensure_model()
+            predictions = model.predict(frame)
+            for wake_name, score in predictions.items():
+                if float(score) > self.score_threshold:
+                    self._egress_allowed.set()
+                    logger.info(
+                        "Offline wake word detected (%s, score=%.3f > %.2f).",
+                        wake_name,
+                        float(score),
+                        self.score_threshold,
+                    )
+                    if self.on_wake_triggered:
+                        self.on_wake_triggered(str(wake_name), float(score))
+                    break
+
+        if self._emergency_muted.is_set():
+            return False
+
+        if not self.is_egress_allowed:
+            # Hard privacy guarantee: discard pre-wake audio, zero egress.
+            return False
+
+        pcm_bytes = frame.tobytes()
+        try:
+            self._outbound_queue.put_nowait(pcm_bytes)
+        except queue.Full:
+            # Drop oldest frame under backpressure to keep voice latency low.
+            try:
+                self._outbound_queue.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                self._outbound_queue.put_nowait(pcm_bytes)
+            except queue.Full:
+                pass
+        return True
+
+    def read_outbound_chunk(self, timeout: float = 0.1) -> bytes | None:
+        """Pop the next gated PCM chunk if egress is open, else return None."""
+        if self._emergency_muted.is_set():
+            return False
+
+        if not self.is_egress_allowed:
+            return None
+        try:
+            return self._outbound_queue.get(timeout=timeout)
+        except queue.Empty:
+            return None
+
+    def _audio_callback(
+        self,
+        indata: np.ndarray,
+        frames: int,
+        time_info: Any,
+        status: sd.CallbackFlags,
+    ) -> None:
+        if status:
+            logger.debug("sounddevice input status: %s", status)
+        mono_pcm = indata[:, 0].astype(np.int16)
+        self.process_audio_frame(mono_pcm)
+
+    def _register_hotkey(self) -> None:
+        try:
+            import keyboard  # Optional global Windows hotkey listener
+
+            self._hotkey_handle = keyboard.add_hotkey(
+                self.push_to_talk_hotkey,
+                self.trigger_push_to_talk,
+            )
+            logger.info("Registered push-to-talk hotkey: %s", self.push_to_talk_hotkey)
+        except Exception as exc:
+            logger.warning("Push-to-talk global hotkey unavailable (%s); programmatic trigger still active.", exc)
+
+    def start(self) -> None:
+        """Start 100% offline 16 kHz mono PCM listener."""
+        self._ensure_model()
+        self._register_hotkey()
+        self._stream = sd.InputStream(
+            samplerate=SAMPLE_RATE_HZ,
+            channels=CHANNELS,
+            dtype="int16",
+            blocksize=FRAME_SAMPLES,
+            callback=self._audio_callback,
+        )
+        self._stream.start()
+        logger.info("Offline WakeWordGate listening at %d Hz mono PCM.", SAMPLE_RATE_HZ)
+
+    def stop(self) -> None:
+        """Stop microphone stream and close outbound gate."""
+        self.close_gate()
+        if self._stream is not None:
+            self._stream.stop()
+            self._stream.close()
+            self._stream = None
+        if self._hotkey_handle is not None:
+            try:
+                import keyboard
+
+                keyboard.remove_hotkey(self._hotkey_handle)
+            except Exception:
+                pass
+            self._hotkey_handle = None

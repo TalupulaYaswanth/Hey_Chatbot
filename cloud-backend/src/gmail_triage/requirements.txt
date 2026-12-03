@@ -1,0 +1,6 @@
+google-genai>=1.0.0
+pydantic>=2.7.0
+google-auth>=2.29.0
+google-api-python-client>=2.125.0
+requests>=2.31.0
+cachecontrol>=0.14.0

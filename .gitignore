@@ -1,0 +1,16 @@
+.aws-sam/
+.venv/
+__pycache__/
+*.py[cod]
+.env
+*.pem
+*.key
+samconfig.toml
+mobile-android/.gradle/
+mobile-android/build/
+mobile-android/app/build/
+*.apk
+*.aab
+*.jks
+*.keystore
+
