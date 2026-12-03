@@ -79,6 +79,7 @@ pipeline {
                         python3.12 -m venv .venv-backend
                         . .venv-backend/bin/activate
                         pip install --upgrade pip
+                        pip install boto3 cfn-lint
                         pip install -r cloud-backend/src/ws_handler/requirements.txt
                         pip install -r cloud-backend/src/gmail_triage/requirements.txt
                         pip install -r cloud-backend/src/calendar_sync/requirements.txt

@@ -49,17 +49,15 @@ jobs:
       - name: Test cloud-backend Lambdas
         run: |
           python -m pip install --upgrade pip
+          pip install boto3 cfn-lint
           pip install -r cloud-backend/src/ws_handler/requirements.txt
           pip install -r cloud-backend/src/gmail_triage/requirements.txt
           pip install -r cloud-backend/src/calendar_sync/requirements.txt
           pip install -r cloud-backend/src/auth_handler/requirements.txt
           python -m unittest discover -s cloud-backend/tests -v
 
-      - name: Validate AWS SAM template
-        uses: aws-actions/setup-sam@v2
-        with:
-          use-installer: true
-      - run: sam validate --template-file cloud-backend/template.yaml --region "${{ env.AWS_REGION }}"
+      - name: Validate AWS SAM template (offline cfn-lint)
+        run: cfn-lint cloud-backend/template.yaml
 
   build-android-apk:
     name: Test & Build Android APK (Zero Local Downloads)
