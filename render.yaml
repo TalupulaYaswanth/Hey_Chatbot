@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: hey-chatbot-backend
+    runtime: python
+    plan: free
+    rootDir: render-backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.7"
+      - key: CALENDAR_TIMEZONE
+        value: Asia/Kolkata
+      - key: DATA_DIR
+        value: /tmp/heychatbot-data
+      - key: WEBSOCKET_AUTH_TOKEN
+        generateValue: true
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GOOGLE_OAUTH_CLIENT
+        sync: false

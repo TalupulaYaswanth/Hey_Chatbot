@@ -19,4 +19,5 @@ infra/terraform/*.tfvars
 infra/ansible/inventory/hosts.ini
 desktop-client/data/
 desktop-client/logs/
+render-backend/data/
 

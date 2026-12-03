@@ -1,4 +1,4 @@
-name: Hey Chatbot CI - Test, Build APK & EXE, Deploy AWS/EC2
+name: Hey Chatbot CI - Test (Render & AWS), Build APK & EXE
 
 on:
   push:
@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       deploy_aws_ec2:
-        description: "Deploy cloud-backend and sync EC2 after tests/builds pass"
+        description: "Optional future deploy: Deploy AWS cloud-backend and sync EC2"
         required: false
-        default: "true"
+        default: "false"
         type: choice
         options: ["true", "false"]
 
@@ -46,9 +46,11 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Test cloud-backend Lambdas
+      - name: Test Render backend & cloud-backend Lambdas
         run: |
           python -m pip install --upgrade pip
+          pip install -r render-backend/requirements.txt
+          python -m unittest discover -s render-backend/tests -v
           pip install boto3 cfn-lint
           pip install -r cloud-backend/src/ws_handler/requirements.txt
           pip install -r cloud-backend/src/gmail_triage/requirements.txt
@@ -153,11 +155,9 @@ jobs:
           if-no-files-found: error
 
   deploy-aws-and-ec2:
-    name: Deploy SAM Backend & Sync EC2 (ap-south-1)
+    name: Optional Future Deploy (AWS SAM & EC2)
     needs: [test-cloud-backend, build-android-apk, build-windows-exe]
-    if: >-
-      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-      (github.event_name == 'workflow_dispatch' && inputs.deploy_aws_ec2 == 'true')
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy_aws_ec2 == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository

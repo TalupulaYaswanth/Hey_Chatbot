@@ -1,11 +1,11 @@
-# Hey Chatbot — Hybrid AWS, Windows & Android AI Co-Pilot
+# Hey Chatbot — Render, Windows & Android AI Co-Pilot (with Future AWS Support)
 
-Monorepo for **Hey Chatbot** (`ap-south-1`), combining a security-hardened AWS serverless backend, a Windows 10/11 desktop co-pilot (`HeyChatbot.exe`), and an Android companion APK (`mobile-android/`).
+Monorepo for **Hey Chatbot**, featuring a Render-ready FastAPI + WebSocket backend ([render-backend/](file:///d:/aws_project/aws_p1/render-backend/app.py)), a Windows 10/11 desktop co-pilot (`HeyChatbot.exe`), an Android companion APK (`mobile-android/`), and optional AWS SAM / Terraform / Ansible definitions kept in place for future AWS deployment (`ap-south-1`).
 
 ## Repository Layout
 
-- [bootstrap-ec2.sh](file:///d:/aws_project/aws_p1/bootstrap-ec2.sh) — Ubuntu 24.04 (`t3.small`) EC2 bootstrap script installing Python 3.12, AWS CLI v2, AWS SAM CLI, and Docker.
-- [cloud-backend/](file:///d:/aws_project/aws_p1/cloud-backend/template.yaml) — AWS SAM template and Python 3.12 Lambdas (`ws_handler.py`, `gmail_triage.py`, `calendar_sync.py`), DynamoDB (`HeyChatbotState` with SSE-KMS and 24h TTL), Secrets Manager (`GEMINI_API_KEY`, `GOOGLE_OAUTH_CLIENT`, `WEBSOCKET_AUTH_TOKEN`), API Gateway WebSocket + HTTP API, and 15-minute EventBridge Scheduler.
+- [render.yaml](file:///d:/aws_project/aws_p1/render.yaml) & [render-backend/](file:///d:/aws_project/aws_p1/render-backend/app.py) — Active Render Web Service (`FastAPI + Uvicorn`) serving `/health`, `/auth/*`, WebSockets (`/ws` and `/`), `/gmail-webhook`, and `/calendar/sync` over SQLite with zero AWS dependencies.
+- [cloud-backend/](file:///d:/aws_project/aws_p1/cloud-backend/template.yaml) & [bootstrap-ec2.sh](file:///d:/aws_project/aws_p1/bootstrap-ec2.sh) — Preserved AWS SAM Lambdas, DynamoDB, Secrets Manager, and EC2/Terraform/Ansible automation for future AWS deployment.
 - [desktop-client/](file:///d:/aws_project/aws_p1/desktop-client/main.py) — Windows system-tray client (`pystray`) with offline wake-word gate (`openWakeWord`), Gemini Live (`gemini-3.8-live`), Screen Mentor with privacy auto-pause (`mss` + `Pillow`), Windows Credential Manager (`keyring`), SQLite + APScheduler meeting auto-launcher, `winotify` toast alerts, and `Ctrl+Shift+M` Emergency Privacy Kill Switch.
 - [mobile-android/](file:///d:/aws_project/aws_p1/mobile-android/README.md) — Kotlin + Jetpack Compose Android companion app storing per-user tokens in Android Keystore (`EncryptedSharedPreferences`) and building to an installable APK.
 - [Jenkinsfile](file:///d:/aws_project/aws_p1/Jenkinsfile) — Multi-stage CI/CD pipeline running tests, SAM lint/deploy, Windows `.exe` packaging, and Android `.apk` builds.
@@ -18,7 +18,16 @@ Monorepo for **Hey Chatbot** (`ap-south-1`), combining a security-hardened AWS s
 
 ## Quick Start
 
-### 1. Deploy Cloud Backend (`ap-south-1`)
+### 1. Deploy Backend to Render (Recommended for Submission)
+
+1. Push this repository to GitHub (`main`), open [Render Dashboard](https://dashboard.render.com/), and click **New + -> Blueprint**.
+2. Select `TalupulaYaswanth/Hey_Chatbot` — Render reads [render.yaml](file:///d:/aws_project/aws_p1/render.yaml), builds `render-backend/`, auto-generates `WEBSOCKET_AUTH_TOKEN`, and exposes:
+   - Health URL: `https://<your-service>.onrender.com/health`
+   - HTTP Auth URL (for Mobile & Desktop settings): `https://<your-service>.onrender.com`
+   - WebSocket URL (for Mobile & Desktop settings): `wss://<your-service>.onrender.com/ws`
+3. In Render **Environment**, set `GEMINI_API_KEY` (and optional `GOOGLE_OAUTH_CLIENT` JSON) whenever ready. Copy `WEBSOCKET_AUTH_TOKEN` from Render **Environment** into the app's WS Auth Token field.
+
+### 2. Optional Future AWS Deployment (`ap-south-1`)
 
 ```bash
 cd cloud-backend

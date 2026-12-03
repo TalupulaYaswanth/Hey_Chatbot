@@ -1,0 +1,125 @@
+"""Unit tests for the Render FastAPI + WebSocket backend."""
+
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+RENDER_ROOT = Path(__file__).resolve().parents[1]
+if str(RENDER_ROOT) not in sys.path:
+    sys.path.insert(0, str(RENDER_ROOT))
+
+from app import create_app  # noqa: E402
+from security import issue_signed_token  # noqa: E402
+
+
+class TestRenderBackend(unittest.TestCase):
+    def setUp(self) -> None:
+        self._env_patch = patch.dict(
+            os.environ,
+            {
+                "WEBSOCKET_AUTH_TOKEN": "render-test-signing-key-32-chars!!",
+                "GEMINI_API_KEY": "AIzaSyTestFakeKeyForUnitTestsOnly",
+            },
+            clear=False,
+        )
+        self._env_patch.start()
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.db_path = Path(self._tmpdir.name) / "render_test.db"
+        self.app = create_app(db_path=self.db_path)
+        self.client = TestClient(self.app)
+
+    def tearDown(self) -> None:
+        self.client.close()
+        self._tmpdir.cleanup()
+        self._env_patch.stop()
+
+    def test_health_endpoint_reports_render_status(self) -> None:
+        res = self.client.get("/health")
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertEqual(data["platform"], "Render")
+        self.assertEqual(data["status"], "ok")
+        self.assertTrue(data["authConfigured"])
+        self.assertTrue(data["geminiConfigured"])
+
+    def test_signup_login_profile_and_password_reset(self) -> None:
+        signup = self.client.post(
+            "/auth/signup",
+            json={
+                "userId": "yash_render",
+                "email": "yash@example.com",
+                "password": "Password123!",
+                "displayName": "Yaswanth",
+            },
+        )
+        self.assertEqual(signup.status_code, 201)
+        token = signup.json()["sessionToken"]
+        self.assertIn(".", token)
+
+        upd = self.client.put(
+            "/auth/profile",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"accentColorHex": "#38BDF8", "alarmLeadMinutes": 5},
+        )
+        self.assertEqual(upd.status_code, 200)
+        self.assertEqual(upd.json()["profile"]["accentColorHex"], "#38BDF8")
+        self.assertEqual(upd.json()["profile"]["alarmLeadMinutes"], 5)
+
+        login = self.client.post(
+            "/auth/login",
+            json={"identifier": "yash_render", "password": "Password123!"},
+        )
+        self.assertEqual(login.status_code, 200)
+        self.assertEqual(login.json()["profile"]["accentColorHex"], "#38BDF8")
+
+        req_reset = self.client.post(
+            "/auth/reset-password/request",
+            json={"email": "yash@example.com"},
+        )
+        self.assertEqual(req_reset.status_code, 200)
+        self.assertTrue(req_reset.json()["accepted"])
+
+    def test_websocket_ping_and_rejected_without_auth(self) -> None:
+        token = issue_signed_token("render-client")
+        with self.client.websocket_connect(
+            "/ws",
+            headers={"Authorization": f"Bearer {token}"},
+        ) as ws:
+            ws.send_json({"action": "ping"})
+            reply = ws.receive_json()
+            self.assertEqual(reply["action"], "pong")
+
+    def test_gmail_webhook_requires_auth_and_redacts_otp(self) -> None:
+        unauth = self.client.post(
+            "/gmail-webhook",
+            json={"subject": "OTP", "snippet": "OTP is 123456"},
+        )
+        self.assertEqual(unauth.status_code, 401)
+
+        token = issue_signed_token("webhook-client")
+        with patch.dict(os.environ, {"GEMINI_API_KEY": ""}, clear=False):
+            ok = self.client.post(
+                "/gmail-webhook",
+                headers={"Authorization": f"Bearer {token}"},
+                json={
+                    "messageId": "m-42",
+                    "subject": "Internship Interview Invite",
+                    "snippet": "OTP is 987654 join https://meet.google.com/abc-defg-hij",
+                },
+            )
+        self.assertEqual(ok.status_code, 200)
+        triage = ok.json()["triage"]
+        self.assertEqual(triage["category"], "INTERNSHIP_URGENT")
+        self.assertNotIn("987654", triage["summary"])
+        self.assertEqual(triage["meetingUrl"], "https://meet.google.com/abc-defg-hij")
+
+
+if __name__ == "__main__":
+    unittest.main()

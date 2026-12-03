@@ -1,0 +1,178 @@
+"""Shared security, token, redaction, and URL allowlist utilities for Render."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import os
+import re
+import time
+from typing import Any
+from urllib.parse import urlparse
+
+_PBKDF2_ITERATIONS = 300_000
+_SESSION_TTL_SECONDS = 86_400
+_MAX_CLOCK_SKEW_SECONDS = 60
+
+_ALLOWED_MEETING_HOSTS = (
+    "meet.google.com",
+    "zoom.us",
+    "teams.microsoft.com",
+)
+
+_RE_OTP = re.compile(
+    r"(?i)\b(?:otp|one[- ]?time[- ]?pass(?:code|word)?|verification\s+code|security\s+code|auth(?:entication)?\s+code|pin)\b"
+    r"[\s:is#-]*\b\d{4,8}\b"
+)
+_RE_STANDALONE_OTP = re.compile(r"(?i)\b(\d{4,8})\b(?=\s+(?:is\s+your|as\s+your|otp|verification|code)\b)")
+_RE_SECRET_ASSIGN = re.compile(
+    r"(?i)\b(?:password|passwd|pwd|passcode|secret(?:\s+key)?|api[-_ ]?key|access[-_ ]?token)\b"
+    r"[\s:=]+[\"']?[^\s\"']{4,}[\"']?"
+)
+_RE_BANK_CONTEXT = re.compile(
+    r"(?i)\b(?:a/c|acct|account(?:\s+no\.?|\s+number)?|routing|iban|card(?:\s+no\.?|\s+number)?)\b"
+    r"[\s:#=-]*(?:\d[ -]?){6,19}\d\b"
+)
+_RE_LONG_DIGITS = re.compile(r"\b(?:\d[ -]?){9,19}\d\b")
+
+
+def get_signing_key() -> bytes:
+    """Resolve the HMAC signing key from WEBSOCKET_AUTH_TOKEN env var."""
+    raw = os.environ.get("WEBSOCKET_AUTH_TOKEN", "").strip()
+    if not raw:
+        raise ValueError("WEBSOCKET_AUTH_TOKEN environment variable is required")
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict):
+            raw = str(parsed.get("signing_key") or parsed.get("token") or raw)
+    except json.JSONDecodeError:
+        pass
+    return raw.encode("utf-8")
+
+
+def get_gemini_api_key() -> str:
+    """Resolve GEMINI_API_KEY from environment without exposing it to clients."""
+    raw = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not raw:
+        raise ValueError("GEMINI_API_KEY is not configured on Render")
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict):
+            raw = str(parsed.get("api_key") or parsed.get("GEMINI_API_KEY") or raw)
+    except json.JSONDecodeError:
+        pass
+    return raw.strip()
+
+
+def get_google_oauth_config() -> dict[str, Any] | None:
+    """Parse optional GOOGLE_OAUTH_CLIENT JSON env var if configured."""
+    raw = os.environ.get("GOOGLE_OAUTH_CLIENT", "").strip()
+    if not raw:
+        return None
+    parsed = json.loads(raw)
+    if isinstance(parsed, dict):
+        if isinstance(parsed.get("installed"), dict):
+            return {**parsed["installed"], **{k: v for k, v in parsed.items() if k != "installed"}}
+        if isinstance(parsed.get("web"), dict):
+            return {**parsed["web"], **{k: v for k, v in parsed.items() if k != "web"}}
+        return parsed
+    return None
+
+
+def _b64url_encode(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _b64url_decode(segment: str) -> bytes:
+    return base64.urlsafe_b64decode(segment + "=" * (-len(segment) % 4))
+
+
+def issue_signed_token(user_id: str, email: str = "", ttl_seconds: int = _SESSION_TTL_SECONDS) -> str:
+    now = int(time.time())
+    claims: dict[str, Any] = {"sub": user_id, "iat": now, "exp": now + ttl_seconds}
+    if email:
+        claims["email"] = email
+    payload_b64 = _b64url_encode(
+        json.dumps(claims, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    )
+    sig = hmac.new(get_signing_key(), payload_b64.encode("ascii"), hashlib.sha256).digest()
+    return f"{payload_b64}.{_b64url_encode(sig)}"
+
+
+def verify_bearer_token(token: str) -> dict[str, Any] | None:
+    """Verify <base64url(payload)>.<base64url(hmac_sha256)> token claims."""
+    segments = token.strip().split(".")
+    if len(segments) != 2:
+        return None
+    payload_b64, sig_b64 = segments
+    try:
+        expected = hmac.new(get_signing_key(), payload_b64.encode("ascii"), hashlib.sha256).digest()
+        if not hmac.compare_digest(expected, _b64url_decode(sig_b64)):
+            return None
+        claims = json.loads(_b64url_decode(payload_b64).decode("utf-8"))
+    except Exception:
+        return None
+
+    if not isinstance(claims, dict):
+        return None
+    sub = claims.get("sub")
+    exp = claims.get("exp")
+    if not isinstance(sub, str) or not sub.strip():
+        return None
+    if not isinstance(exp, (int, float)) or time.time() > float(exp) + _MAX_CLOCK_SKEW_SECONDS:
+        return None
+    return claims
+
+
+def extract_bearer_header(auth_header: str | None) -> str | None:
+    if not auth_header:
+        return None
+    parts = auth_header.strip().split(" ", 1)
+    if len(parts) != 2 or parts[0].lower() != "bearer":
+        return None
+    return parts[1].strip() or None
+
+
+def hash_password(password: str) -> str:
+    salt = os.urandom(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, _PBKDF2_ITERATIONS)
+    return f"pbkdf2_sha256${_PBKDF2_ITERATIONS}${salt.hex()}${digest.hex()}"
+
+
+def verify_password(password: str, stored_hash: str) -> bool:
+    try:
+        scheme, iters_str, salt_hex, hash_hex = stored_hash.split("$", 3)
+        if scheme != "pbkdf2_sha256":
+            return False
+        iters = int(iters_str)
+        salt = bytes.fromhex(salt_hex)
+        expected = bytes.fromhex(hash_hex)
+    except ValueError:
+        return False
+    actual = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iters)
+    return hmac.compare_digest(actual, expected)
+
+
+def redact_sensitive_text(text: str) -> str:
+    cleaned = _RE_OTP.sub("[REDACTED_OTP]", text)
+    cleaned = _RE_STANDALONE_OTP.sub("[REDACTED_OTP]", cleaned)
+    cleaned = _RE_SECRET_ASSIGN.sub("[REDACTED_SECRET]", cleaned)
+    cleaned = _RE_BANK_CONTEXT.sub("[REDACTED_ACCOUNT]", cleaned)
+    cleaned = _RE_LONG_DIGITS.sub("[REDACTED_ACCOUNT]", cleaned)
+    return cleaned.strip()
+
+
+def filter_trusted_meeting_url(candidate: str | None) -> str | None:
+    if not candidate:
+        return None
+    url = candidate.strip().rstrip(".,;)")
+    parsed = urlparse(url)
+    if parsed.scheme.lower() != "https" or not parsed.hostname:
+        return None
+    host = parsed.hostname.lower()
+    for allowed in _ALLOWED_MEETING_HOSTS:
+        if host == allowed or host.endswith(f".{allowed}"):
+            return url
+    return None
