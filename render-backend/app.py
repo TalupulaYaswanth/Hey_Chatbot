@@ -27,6 +27,7 @@ from zoneinfo import ZoneInfo
 import cachecontrol
 import requests
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from google import genai
 from google.auth.transport import requests as google_requests
@@ -487,6 +488,13 @@ def create_app(db_path: Path | None = None) -> FastAPI:
                     await sync_task
 
     app = FastAPI(title="Hey Chatbot Render Backend", version="1.0.0", lifespan=lifespan)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=False,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
     app.state.store = store
     app.state.hub = hub
 
@@ -498,6 +506,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         auth_ready = bool(os.environ.get("WEBSOCKET_AUTH_TOKEN", "").strip())
         google_ids = get_allowed_google_client_ids()
         google_ready = len(google_ids) > 0
+        db_stats = store.health_stats()
         return {
             "service": "Hey Chatbot Backend",
             "platform": "Render",
@@ -507,8 +516,13 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             "googleOAuthConfigured": google_ready,
             "googleAllowedClients": len(google_ids),
             "activeWebSockets": hub.active_count,
+            "database": db_stats,
             "endpoints": {
-                "httpAuth": "/auth/signup, /auth/login, /auth/google, /auth/profile, /auth/reset-password/*",
+                "httpAuth": "/auth/signup, /auth/login, /auth/google, /auth/device-session, /auth/profile, /auth/reset-password/*",
+                "discussions": "/discussions",
+                "meetings": "/meetings",
+                "triage": "/triage",
+                "ai": "/ai/chat, /ai/analyze-screen",
                 "websocket": "/ws (and /)",
                 "calendarSync": "/calendar/sync",
                 "gmailWebhook": "/gmail-webhook",
@@ -728,6 +742,54 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             await hub.broadcast({"action": "calendar_sync", "events": result["events"]})
         return result
 
+    @app.get("/discussions")
+    async def list_discussions(request: Request) -> dict[str, Any]:
+        claims = _require_bearer_claims(request)
+        uid = str(claims["sub"])
+        return {
+            "discussions": store.list_discussions(uid),
+            "analytics": store.get_discussion_analytics(uid),
+        }
+
+    @app.post("/discussions", status_code=201)
+    async def create_discussion(request: Request, body: dict[str, Any]) -> dict[str, Any]:
+        claims = _require_bearer_claims(request)
+        uid = str(claims["sub"])
+        title = str(body.get("title") or "").strip()
+        if not title:
+            raise HTTPException(status_code=400, detail="Discussion title is required")
+        category = str(body.get("category") or "GENERAL").strip()
+        notes = str(body.get("notes") or "")
+        record = store.create_discussion(uid, title, category, notes)
+        return {
+            "discussion": record,
+            "analytics": store.get_discussion_analytics(uid),
+        }
+
+    @app.delete("/discussions/{discussion_id}")
+    async def delete_discussion(request: Request, discussion_id: str) -> dict[str, Any]:
+        claims = _require_bearer_claims(request)
+        uid = str(claims["sub"])
+        deleted = store.delete_discussion(uid, discussion_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Discussion not found")
+        return {
+            "deleted": True,
+            "analytics": store.get_discussion_analytics(uid),
+        }
+
+    @app.get("/meetings")
+    async def get_meetings(request: Request) -> dict[str, Any]:
+        _require_bearer_claims(request)
+        tz = ZoneInfo(os.environ.get("CALENDAR_TIMEZONE", "Asia/Kolkata"))
+        date_iso = datetime.datetime.now(tz).date().isoformat()
+        return {"date": date_iso, "events": store.list_meetings(date_iso)}
+
+    @app.get("/triage")
+    async def get_triage(request: Request) -> dict[str, Any]:
+        _require_bearer_claims(request)
+        return {"events": store.list_recent_triage(limit=25)}
+
     @app.post("/ai/analyze-screen")
     async def ai_analyze_screen(request: Request, body: dict[str, Any]) -> dict[str, Any]:
         token = extract_bearer_header(request.headers.get("authorization"))
@@ -838,11 +900,16 @@ def create_app(db_path: Path | None = None) -> FastAPI:
     return app
 
 
-def _require_session_user(request: Request, store: RenderStateStore) -> dict[str, Any]:
+def _require_bearer_claims(request: Request) -> dict[str, Any]:
     token = extract_bearer_header(request.headers.get("authorization"))
     claims = verify_bearer_token(token) if token else None
     if not claims or not claims.get("sub"):
         raise HTTPException(status_code=401, detail="Unauthorized")
+    return claims
+
+
+def _require_session_user(request: Request, store: RenderStateStore) -> dict[str, Any]:
+    claims = _require_bearer_claims(request)
     user_item = store.get_user_by_id(str(claims["sub"]))
     if not user_item:
         raise HTTPException(status_code=404, detail="Profile not found")

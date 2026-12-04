@@ -1,6 +1,9 @@
 (() => {
   const RELEASE_BASE = "https://github.com/TalupulaYaswanth/Hey_Chatbot/releases/download/latest";
+  const DEFAULT_RENDER_URL = "https://hey-chatbot-backend.onrender.com";
   const STORAGE_KEY = "heychatbot_web_discussions_v1";
+  const TOKEN_KEY = "heychatbot_web_token_v1";
+  const PROFILE_KEY = "heychatbot_web_profile_v1";
 
   const escapeHtml = (str) =>
     String(str)
@@ -21,21 +24,67 @@
       title: "Download HeyChatbot for Android (APK)",
       url: `${RELEASE_BASE}/HeyChatbot-Android.apk`,
       desc: "Android 8.0+ (API 26+) APK featuring lock-screen sleep alarms, floating Gemini Sound Orb, and encrypted vault.",
-      note: "Open the downloaded .apk on your phone, allow install from browser, then grant Exact Alarms & Display Over Other Apps in the Permissions tab."
+      note: "Open the downloaded .apk on your phone, allow install from browser, then grant Permissions (Microphone, Exact Alarms & Overlay) in Setup."
     }
+  };
+
+  const backendInput = document.getElementById("backendUrlInput");
+  const backendOut = document.getElementById("backendOutput");
+  const dbSyncPill = document.getElementById("dbSyncPill");
+  const previewDbChip = document.getElementById("previewDbChip");
+
+  const resolveApiBase = () => {
+    const typed = (backendInput?.value || "").trim().replace(/\/+$/, "");
+    if (typed) return typed;
+    if (
+      window.location.hostname.endsWith("onrender.com") ||
+      window.location.hostname === "localhost" ||
+      window.location.hostname === "127.0.0.1"
+    ) {
+      return window.location.origin;
+    }
+    return DEFAULT_RENDER_URL;
+  };
+
+  if (backendInput && !backendInput.value) {
+    backendInput.value = resolveApiBase();
+  }
+
+  let sessionToken = sessionStorage.getItem(TOKEN_KEY) || "";
+  let currentProfile = null;
+  try {
+    currentProfile = JSON.parse(sessionStorage.getItem(PROFILE_KEY) || "null");
+  } catch (_) {
+    currentProfile = null;
+  }
+
+  const ensureSessionToken = async () => {
+    if (sessionToken) return sessionToken;
+    const res = await fetch(`${resolveApiBase()}/auth/device-session`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ deviceLabel: "webportal" })
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    sessionToken = data.sessionToken || "";
+    if (sessionToken) sessionStorage.setItem(TOKEN_KEY, sessionToken);
+    return sessionToken;
   };
 
   // Theme swatches
   const swatches = document.querySelectorAll(".swatch");
+  const applyAccent = (hex) => {
+    document.documentElement.style.setProperty("--accent", hex);
+    swatches.forEach((s) => s.classList.toggle("active", (s.dataset.color || "").toUpperCase() === hex.toUpperCase()));
+    const codeEl = document.getElementById("previewColorCode");
+    if (codeEl) codeEl.textContent = hex.toUpperCase();
+  };
+
   swatches.forEach((btn) => {
     btn.addEventListener("click", () => {
-      const hex = btn.dataset.color || "#10B981";
-      document.documentElement.style.setProperty("--accent", hex);
-      swatches.forEach((s) => s.classList.remove("active"));
-      btn.classList.add("active");
-      const codeEl = document.getElementById("previewColorCode");
-      if (codeEl) codeEl.textContent = hex.toUpperCase();
-      renderCharts();
+      applyAccent(btn.dataset.color || "#10B981");
+      renderChartsFromLocal();
     });
   });
 
@@ -46,7 +95,7 @@
   let orbStep = 0;
   const orbSamples = [
     {
-      status: "Captured active screen frame in memory -> Gemini Flash analyzed",
+      status: "Captured active screen frame in memory -> Render AI analyzed",
       html: "<strong>Extracted Trusted Links:</strong><br/>• <a href='https://meet.google.com' target='_blank' rel='noopener'>https://meet.google.com</a> (Verified)<br/>• Blocked 1 untrusted phishing URL automatically."
     },
     {
@@ -69,7 +118,7 @@
     }
   });
 
-  // Download modal & animated handoff
+  // Download modal & handoff
   const modal = document.getElementById("downloadModal");
   const modalTitle = document.getElementById("modalTitle");
   const modalDesc = document.getElementById("modalDesc");
@@ -130,14 +179,15 @@
     });
   });
 
-  // Local discussions + SVG charts
+  // Discussions + Live Charts (Backend SQLite first, localStorage fallback)
   const defaultDiscussions = [
-    { id: "d1", title: "DP on Trees Practice", category: "CODING_MENTOR", notes: "Subtree DP recurrence reviewed.", messages: 3, dayOffset: 0 },
-    { id: "d2", title: "Internship OA Shortlist", category: "INTERNSHIP_URGENT", notes: "Meet link verified for 6 PM.", messages: 2, dayOffset: 1 },
-    { id: "d3", title: "System Design Sync", category: "MEETING_INVITE", notes: "Prepared questions for team.", messages: 2, dayOffset: 2 }
+    { discussionId: "d1", title: "DP on Trees Practice", category: "CODING_MENTOR", messages: [{ text: "Subtree DP recurrence reviewed." }], dayOffset: 0 },
+    { discussionId: "d2", title: "Internship OA Shortlist", category: "INTERNSHIP_URGENT", messages: [{ text: "Meet link verified for 6 PM." }], dayOffset: 1 },
+    { discussionId: "d3", title: "System Design Sync", category: "MEETING_INVITE", messages: [{ text: "Prepared questions for team." }], dayOffset: 2 }
   ];
+  let cachedItems = [];
 
-  const loadDiscussions = () => {
+  const loadLocalDiscussions = () => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
       if (saved) return JSON.parse(saved);
@@ -145,30 +195,36 @@
     return [...defaultDiscussions];
   };
 
-  const saveDiscussions = (items) => {
+  const saveLocalDiscussions = (items) => {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
     } catch (_) {}
   };
 
-  const renderCharts = () => {
-    const items = loadDiscussions();
+  const renderAnalyticsAndList = (items, analytics = null) => {
+    cachedItems = items;
     const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() || "#10B981";
-    const totalMessages = items.reduce((sum, item) => sum + (item.messages || 1), 0);
+    const totalMessages = analytics
+      ? analytics.totalMessages
+      : items.reduce((sum, item) => sum + ((item.messages && item.messages.length) || 1), 0);
 
-    const byCat = {
+    const byCat = analytics?.byCategory || {
       CODING_MENTOR: 0,
       MEETING_INVITE: 0,
       INTERNSHIP_URGENT: 0,
       ACADEMIC: 0,
       GENERAL: 0
     };
-    const days = [0, 0, 0, 0, 0, 0, 0];
-    items.forEach((it) => {
-      byCat[it.category] = (byCat[it.category] || 0) + 1;
-      const idx = 6 - Math.min(6, Math.max(0, it.dayOffset || 0));
-      days[idx] += 1;
-    });
+    let days = [0, 0, 0, 0, 0, 0, 0];
+    if (analytics?.last7Days) {
+      days = Object.values(analytics.last7Days);
+    } else {
+      items.forEach((it) => {
+        byCat[it.category] = (byCat[it.category] || 0) + 1;
+        const idx = 6 - Math.min(6, Math.max(0, it.dayOffset || 0));
+        days[idx] += 1;
+      });
+    }
 
     document.getElementById("kpiDiscussions").textContent = String(items.length);
     document.getElementById("kpiMessages").textContent = String(totalMessages);
@@ -225,45 +281,98 @@
 
     const listEl = document.getElementById("discussionList");
     listEl.innerHTML = items
-      .map(
-        (it) => `<div class="disc-item">
-          <div><strong>${escapeHtml(it.title)}</strong><div class="muted">${escapeHtml(it.category)} • ${escapeHtml(it.notes || "Saved locally")}</div></div>
-          <button class="btn btn-outline" data-del="${escapeHtml(it.id)}">Delete</button>
-        </div>`
-      )
+      .map((it) => {
+        const id = it.discussionId || it.id;
+        const note = (it.messages && it.messages[0] && it.messages[0].text) || it.notes || "Saved in SQLite DB";
+        return `<div class="disc-item">
+          <div><strong>${escapeHtml(it.title)}</strong><div class="muted">${escapeHtml(it.category)} • ${escapeHtml(note)}</div></div>
+          <button class="btn btn-outline" data-del="${escapeHtml(id)}">Delete</button>
+        </div>`;
+      })
       .join("");
     listEl.querySelectorAll("[data-del]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const next = loadDiscussions().filter((d) => d.id !== btn.dataset.del);
-        saveDiscussions(next);
-        renderCharts();
-      });
+      btn.addEventListener("click", () => deleteDiscussion(btn.dataset.del));
     });
   };
 
-  document.getElementById("discussionForm")?.addEventListener("submit", (e) => {
+  const renderChartsFromLocal = () => {
+    renderAnalyticsAndList(cachedItems.length ? cachedItems : loadLocalDiscussions());
+  };
+
+  const syncDiscussionsFromBackend = async () => {
+    try {
+      const tok = await ensureSessionToken();
+      const res = await fetch(`${resolveApiBase()}/discussions`, {
+        headers: { Authorization: `Bearer ${tok}` }
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (dbSyncPill) dbSyncPill.textContent = "Synced with Render SQLite DB";
+      renderAnalyticsAndList(data.discussions || [], data.analytics || null);
+    } catch (_) {
+      if (dbSyncPill) dbSyncPill.textContent = "Local Cache Mode";
+      renderAnalyticsAndList(loadLocalDiscussions());
+    }
+  };
+
+  const deleteDiscussion = async (id) => {
+    try {
+      const tok = await ensureSessionToken();
+      const res = await fetch(`${resolveApiBase()}/discussions/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${tok}` }
+      });
+      if (res.ok) {
+        await syncDiscussionsFromBackend();
+        return;
+      }
+    } catch (_) {}
+    const next = loadLocalDiscussions().filter((d) => (d.discussionId || d.id) !== id);
+    saveLocalDiscussions(next);
+    renderAnalyticsAndList(next);
+  };
+
+  document.getElementById("discussionForm")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const titleEl = document.getElementById("discTitle");
     const catEl = document.getElementById("discCategory");
     const notesEl = document.getElementById("discNotes");
     const title = titleEl.value.trim();
     if (!title) return;
-    const next = loadDiscussions();
+    const category = catEl.value;
+    const notes = notesEl.value.trim();
+
+    try {
+      const tok = await ensureSessionToken();
+      const res = await fetch(`${resolveApiBase()}/discussions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${tok}`
+        },
+        body: JSON.stringify({ title, category, notes })
+      });
+      if (res.ok) {
+        titleEl.value = "";
+        notesEl.value = "";
+        await syncDiscussionsFromBackend();
+        return;
+      }
+    } catch (_) {}
+
+    const next = loadLocalDiscussions();
     next.unshift({
-      id: `d_${Date.now()}`,
+      discussionId: `d_${Date.now()}`,
       title,
-      category: catEl.value,
-      notes: notesEl.value.trim(),
-      messages: 1,
+      category,
+      messages: notes ? [{ text: notes }] : [],
       dayOffset: 0
     });
-    saveDiscussions(next);
+    saveLocalDiscussions(next);
     titleEl.value = "";
     notesEl.value = "";
-    renderCharts();
+    renderAnalyticsAndList(next);
   });
-
-  renderCharts();
 
   // Sleep-Wake Alarm Simulator
   const alarmState = document.getElementById("alarmState");
@@ -294,34 +403,119 @@
     dismissBtn.classList.add("hidden");
   });
 
-  // Profile preview
+  // Live Auth & Profile connected to Render SQLite DB
+  const authStatusEl = document.getElementById("authSyncStatus");
+  const saveProfileBtn = document.getElementById("authSaveProfileBtn");
+  const logoutBtn = document.getElementById("authLogoutBtn");
+
+  const renderProfileCard = () => {
+    const p = currentProfile;
+    if (!p) {
+      document.getElementById("previewName").textContent = "Guest Session";
+      document.getElementById("previewMeta").textContent = "Sign in or create an account to persist to SQLite DB";
+      document.getElementById("previewAvatar").textContent = "H";
+      saveProfileBtn?.classList.add("hidden");
+      logoutBtn?.classList.add("hidden");
+      return;
+    }
+    const name = p.displayName || p.userId || "User";
+    document.getElementById("previewName").textContent = name;
+    document.getElementById("previewMeta").textContent = `@${p.userId} • ${p.email}`;
+    document.getElementById("previewAvatar").textContent = name[0].toUpperCase();
+    if (p.accentColorHex) applyAccent(p.accentColorHex);
+    saveProfileBtn?.classList.remove("hidden");
+    logoutBtn?.classList.remove("hidden");
+  };
+
+  const handleAuthSubmit = async (endpoint) => {
+    const userId = document.getElementById("authUserId").value.trim();
+    const email = document.getElementById("authEmail").value.trim();
+    const password = document.getElementById("authPassword").value;
+    const displayName = document.getElementById("authDisplayName").value.trim() || userId;
+    try {
+      const payload = endpoint === "/auth/signup"
+        ? { userId, email, password, displayName }
+        : { identifier: userId || email, password };
+      const res = await fetch(`${resolveApiBase()}${endpoint}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      sessionToken = data.sessionToken;
+      currentProfile = data.profile;
+      sessionStorage.setItem(TOKEN_KEY, sessionToken);
+      sessionStorage.setItem(PROFILE_KEY, JSON.stringify(currentProfile));
+      if (authStatusEl) authStatusEl.textContent = `Authenticated against Render SQLite DB (@${currentProfile.userId}).`;
+      renderProfileCard();
+      await syncDiscussionsFromBackend();
+    } catch (err) {
+      if (authStatusEl) authStatusEl.textContent = `Auth error: ${err.message}`;
+    }
+  };
+
   document.getElementById("authPreviewForm")?.addEventListener("submit", (e) => {
     e.preventDefault();
-    const uid = document.getElementById("authUserId").value.trim() || "user";
-    const email = document.getElementById("authEmail").value.trim() || "user@example.com";
-    const name = document.getElementById("authDisplayName").value.trim() || uid;
-    document.getElementById("previewName").textContent = name;
-    document.getElementById("previewMeta").textContent = `@${uid} • ${email}`;
-    document.getElementById("previewAvatar").textContent = name[0].toUpperCase();
+    handleAuthSubmit("/auth/signup");
+  });
+  document.getElementById("authLoginBtn")?.addEventListener("click", () => handleAuthSubmit("/auth/login"));
+  saveProfileBtn?.addEventListener("click", async () => {
+    const displayName = document.getElementById("authDisplayName").value.trim();
+    const accentColorHex = (document.getElementById("previewColorCode")?.textContent || "#10B981").trim();
+    try {
+      const res = await fetch(`${resolveApiBase()}/auth/profile`, {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${sessionToken}`
+        },
+        body: JSON.stringify({ displayName, accentColorHex })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      currentProfile = data.profile;
+      sessionStorage.setItem(PROFILE_KEY, JSON.stringify(currentProfile));
+      if (authStatusEl) authStatusEl.textContent = "Profile saved in Render SQLite DB.";
+      renderProfileCard();
+    } catch (err) {
+      if (authStatusEl) authStatusEl.textContent = `Update failed: ${err.message}`;
+    }
+  });
+  logoutBtn?.addEventListener("click", () => {
+    sessionToken = "";
+    currentProfile = null;
+    sessionStorage.removeItem(TOKEN_KEY);
+    sessionStorage.removeItem(PROFILE_KEY);
+    if (authStatusEl) authStatusEl.textContent = "Signed out.";
+    renderProfileCard();
+    syncDiscussionsFromBackend();
   });
 
-  // Backend Health Checker
-  const backendInput = document.getElementById("backendUrlInput");
-  const backendOut = document.getElementById("backendOutput");
-  if (window.location.hostname.endsWith("onrender.com")) {
-    backendInput.value = window.location.origin;
-  }
-
+  // Backend Health & Database Checker
   const checkHealth = async () => {
-    const base = (backendInput.value || window.location.origin).trim().replace(/\/+$/, "");
-    backendOut.textContent = `Checking ${base}/health ...`;
+    const base = resolveApiBase();
+    if (backendOut) backendOut.textContent = `Checking ${base}/health ...`;
     try {
       const res = await fetch(`${base}/health`);
       const json = await res.json();
-      backendOut.textContent = JSON.stringify(json, null, 2);
+      if (backendOut) backendOut.textContent = JSON.stringify(json, null, 2);
+      if (previewDbChip) {
+        const db = json.database;
+        previewDbChip.textContent = db?.connected
+          ? `DB: ${db.engine} (${db.users} users, ${db.discussions} discussions)`
+          : "DB: Ready";
+      }
     } catch (err) {
-      backendOut.textContent = `Could not reach ${base}/health (${err.message}). If hosted on GitHub Pages, enter your live Render service URL above.`;
+      if (backendOut) {
+        backendOut.textContent = `Could not reach ${base}/health (${err.message}).`;
+      }
+      if (previewDbChip) previewDbChip.textContent = "DB: Offline";
     }
   };
   document.getElementById("checkBackendBtn")?.addEventListener("click", checkHealth);
+
+  renderProfileCard();
+  checkHealth();
+  syncDiscussionsFromBackend();
 })();

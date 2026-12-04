@@ -183,7 +183,10 @@
             </div>
 
             <div class="card">
-              <h4>Add Discussion Entry (Saved in Browser Storage)</h4>
+              <div class="alarm-head">
+                <h4>Add Discussion Entry</h4>
+                <span class="status-pill" id="dbSyncPill">Connecting to Render DB...</span>
+              </div>
               <form id="discussionForm" class="stack-form">
                 <label>Title
                   <input type="text" id="discTitle" placeholder="e.g., Graph Algorithms Prep" required />
@@ -241,28 +244,36 @@
         <div class="tab-panel" id="tab-auth">
           <div class="studio-grid">
             <div class="card">
-              <h4>Login / Create Account / Continue with Google</h4>
-              <p class="muted">Optional: point to your live Render URL below to test real signup/login against <code>/auth/*</code>, or run offline preview mode.</p>
+              <h4>Sign In / Create Account (Connected to Render DB)</h4>
+              <p class="muted" id="authSyncStatus">Calls <code>/auth/signup</code>, <code>/auth/login</code>, and <code>/auth/profile</code> on your Render backend database.</p>
               <form id="authPreviewForm" class="stack-form">
                 <label>User ID
-                  <input type="text" id="authUserId" value="yaswanth_demo" required />
+                  <input type="text" id="authUserId" placeholder="yaswanth_demo" required />
                 </label>
                 <label>Email ID
-                  <input type="email" id="authEmail" value="yaswanth@example.com" required />
+                  <input type="email" id="authEmail" placeholder="yaswanth@example.com" required />
+                </label>
+                <label>Password (min 8 chars for live DB signup/login)
+                  <input type="password" id="authPassword" placeholder="••••••••" />
                 </label>
                 <label>Display Name
-                  <input type="text" id="authDisplayName" value="Yaswanth T" />
+                  <input type="text" id="authDisplayName" placeholder="Yaswanth T" />
                 </label>
-                <button type="submit" class="btn btn-primary">Update Preview Profile</button>
+                <div class="alarm-actions">
+                  <button type="submit" class="btn btn-primary" data-auth-action="signup">Create Account</button>
+                  <button type="button" class="btn btn-secondary" id="authLoginBtn">Sign In</button>
+                  <button type="button" class="btn btn-outline hidden" id="authSaveProfileBtn">Save Profile</button>
+                  <button type="button" class="btn btn-outline hidden" id="authLogoutBtn">Logout</button>
+                </div>
               </form>
             </div>
             <div class="card profile-preview">
               <div class="avatar-circle" id="previewAvatar">Y</div>
-              <h3 id="previewName">Yaswanth T</h3>
-              <p class="muted" id="previewMeta">@yaswanth_demo • yaswanth@example.com</p>
+              <h3 id="previewName">Guest Session</h3>
+              <p class="muted" id="previewMeta">Sign in or create an account to persist to SQLite DB</p>
               <div class="chip-row">
                 <span class="chip">Accent: <code id="previewColorCode">#10B981</code></span>
-                <span class="chip">Storage: Local + Keystore</span>
+                <span class="chip" id="previewDbChip">DB: Checking...</span>
               </div>
             </div>
           </div>

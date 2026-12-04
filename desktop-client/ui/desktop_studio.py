@@ -1078,8 +1078,12 @@ class HeyChatbotDesktopStudio:
                 prof_v = tk.StringVar(value=profile.active_profile)
                 lead_v = tk.StringVar(value=str(profile.alarm_lead_minutes))
                 auto_v = tk.BooleanVar(value=profile.auto_open_meeting_link)
-                http_v = tk.StringVar(value=self.vault.get_secret(KEY_HTTP_API_URL) or "")
-                ws_v = tk.StringVar(value=self.vault.get_secret(KEY_WEBSOCKET_URL) or "")
+                http_v = tk.StringVar(
+                    value=self.vault.get_secret(KEY_HTTP_API_URL) or "https://hey-chatbot-backend.onrender.com"
+                )
+                ws_v = tk.StringVar(
+                    value=self.vault.get_secret(KEY_WEBSOCKET_URL) or "wss://hey-chatbot-backend.onrender.com/ws"
+                )
 
                 top_row = tk.Frame(form, bg=CARD_BG)
                 top_row.pack(fill="x", pady=(0, 10))

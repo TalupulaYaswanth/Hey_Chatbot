@@ -50,6 +50,8 @@ class TestRenderBackend(unittest.TestCase):
         self.assertEqual(data["status"], "ok")
         self.assertTrue(data["authConfigured"])
         self.assertTrue(data["geminiConfigured"])
+        self.assertTrue(data["database"]["connected"])
+        self.assertEqual(data["database"]["engine"], "sqlite-wal")
 
         web = self.client.get("/", headers={"Accept": "text/html"})
         self.assertEqual(web.status_code, 200)
@@ -231,6 +233,33 @@ class TestRenderBackend(unittest.TestCase):
             )
         self.assertEqual(res.status_code, 200)
         self.assertIn("start_orb", {a["type"] for a in res.json()["actions"]})
+
+    def test_discussions_crud_and_meetings_triage_persist_in_db(self) -> None:
+        dev = self.client.post("/auth/device-session", json={"deviceLabel": "webportal"})
+        self.assertEqual(dev.status_code, 200)
+        headers = {"Authorization": f"Bearer {dev.json()['sessionToken']}"}
+
+        created = self.client.post(
+            "/discussions",
+            headers=headers,
+            json={"title": "Graphs Practice", "category": "CODING_MENTOR", "notes": "BFS + Dijkstra"},
+        )
+        self.assertEqual(created.status_code, 201)
+        disc_id = created.json()["discussion"]["discussionId"]
+        self.assertEqual(created.json()["analytics"]["totalDiscussions"], 1)
+
+        listed = self.client.get("/discussions", headers=headers)
+        self.assertEqual(listed.status_code, 200)
+        self.assertEqual(len(listed.json()["discussions"]), 1)
+
+        meetings = self.client.get("/meetings", headers=headers)
+        triage = self.client.get("/triage", headers=headers)
+        self.assertEqual(meetings.status_code, 200)
+        self.assertEqual(triage.status_code, 200)
+
+        deleted = self.client.delete(f"/discussions/{disc_id}", headers=headers)
+        self.assertEqual(deleted.status_code, 200)
+        self.assertEqual(deleted.json()["analytics"]["totalDiscussions"], 0)
 
 
 if __name__ == "__main__":

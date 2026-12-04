@@ -7,10 +7,21 @@ calendar meetings, and redacted triage events with explicit connection closing.
 from __future__ import annotations
 
 import contextlib
+import json
 import sqlite3
 import time
+import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator
+
+DISCUSSION_CATEGORIES: tuple[str, ...] = (
+    "CODING_MENTOR",
+    "MEETING_INVITE",
+    "INTERNSHIP_URGENT",
+    "ACADEMIC",
+    "GENERAL",
+)
 
 
 class RenderStateStore:
@@ -23,8 +34,10 @@ class RenderStateStore:
     @contextlib.contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self.db_path, timeout=10.0)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA foreign_keys=ON")
         try:
             with conn:
                 yield conn
@@ -84,6 +97,22 @@ class RenderStateStore:
                     created_at INTEGER NOT NULL
                 )
                 """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS discussions (
+                    discussion_id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    messages_json TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_discussions_user ON discussions(user_id, updated_at DESC)"
             )
 
     @staticmethod
@@ -261,3 +290,114 @@ class RenderStateStore:
             }
             for r in rows
         ]
+
+    def create_discussion(
+        self,
+        user_id: str,
+        title: str,
+        category: str,
+        notes: str = "",
+    ) -> dict[str, Any]:
+        now = int(time.time())
+        clean_cat = category if category in DISCUSSION_CATEGORIES else "GENERAL"
+        disc_id = f"disc_{now}_{uuid.uuid4().hex[:6]}"
+        messages: list[dict[str, Any]] = []
+        if notes.strip():
+            messages.append(
+                {
+                    "role": "user",
+                    "text": notes.strip()[:1200],
+                    "ts": datetime.fromtimestamp(now, tz=timezone.utc).isoformat(),
+                }
+            )
+        clean_title = title.strip()[:120] or "Untitled Discussion"
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO discussions (
+                    discussion_id, user_id, title, category,
+                    messages_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (disc_id, user_id, clean_title, clean_cat, json.dumps(messages), now, now),
+            )
+        return {
+            "discussionId": disc_id,
+            "userId": user_id,
+            "title": clean_title,
+            "category": clean_cat,
+            "messages": messages,
+            "createdAt": now,
+            "updatedAt": now,
+        }
+
+    def list_discussions(self, user_id: str) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT discussion_id, user_id, title, category, messages_json, created_at, updated_at
+                FROM discussions
+                WHERE user_id = ?
+                ORDER BY updated_at DESC
+                """,
+                (user_id,),
+            ).fetchall()
+        return [
+            {
+                "discussionId": r["discussion_id"],
+                "userId": r["user_id"],
+                "title": r["title"],
+                "category": r["category"],
+                "messages": json.loads(r["messages_json"] or "[]"),
+                "createdAt": int(r["created_at"]),
+                "updatedAt": int(r["updated_at"]),
+            }
+            for r in rows
+        ]
+
+    def delete_discussion(self, user_id: str, discussion_id: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM discussions WHERE discussion_id = ? AND user_id = ?",
+                (discussion_id, user_id),
+            )
+        return cur.rowcount > 0
+
+    def get_discussion_analytics(self, user_id: str) -> dict[str, Any]:
+        records = self.list_discussions(user_id)
+        by_cat: dict[str, int] = {c: 0 for c in DISCUSSION_CATEGORIES}
+        today = datetime.now(timezone.utc).date()
+        last7: dict[str, int] = {
+            (today - timedelta(days=offset)).isoformat(): 0
+            for offset in range(6, -1, -1)
+        }
+        total_messages = 0
+        for rec in records:
+            by_cat[rec["category"]] = by_cat.get(rec["category"], 0) + 1
+            total_messages += len(rec["messages"])
+            day = datetime.fromtimestamp(rec["updatedAt"], tz=timezone.utc).date().isoformat()
+            if day in last7:
+                last7[day] += 1
+        return {
+            "totalDiscussions": len(records),
+            "totalMessages": total_messages,
+            "byCategory": by_cat,
+            "last7Days": last7,
+        }
+
+    def health_stats(self) -> dict[str, Any]:
+        with self._connect() as conn:
+            conn.execute("SELECT 1").fetchone()
+            users = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+            discussions = conn.execute("SELECT COUNT(*) FROM discussions").fetchone()[0]
+            meetings = conn.execute("SELECT COUNT(*) FROM meetings").fetchone()[0]
+            triage = conn.execute("SELECT COUNT(*) FROM triage_events").fetchone()[0]
+        return {
+            "connected": True,
+            "engine": "sqlite-wal",
+            "dbPath": str(self.db_path),
+            "users": int(users),
+            "discussions": int(discussions),
+            "meetings": int(meetings),
+            "triageEvents": int(triage),
+        }
