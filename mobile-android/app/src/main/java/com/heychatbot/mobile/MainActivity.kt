@@ -85,6 +85,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -120,6 +121,7 @@ import com.heychatbot.mobile.security.SecureVault
 import com.heychatbot.mobile.security.UserAlarmPreferences
 import com.heychatbot.mobile.storage.DiscussionsStore
 import com.heychatbot.mobile.ui.ChartsAndDiscussionsTab
+import com.heychatbot.mobile.voice.VoiceCallManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -652,38 +654,8 @@ private fun AuthenticatedDrawerWorkspace(
     var overlayGranted by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var batteryUnrestricted by remember { mutableStateOf(isIgnoringBatteryOptimizations(context)) }
     var screenGrabGranted by remember { mutableStateOf(false) }
-
-    val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        micGranted = it
-    }
-    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        notifGranted = it
-    }
-    val settingsRefreshLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) {
-        exactAlarmGranted = MeetingAlarmScheduler.canScheduleExactAlarms(context)
-        overlayGranted = Settings.canDrawOverlays(context)
-        batteryUnrestricted = isIgnoringBatteryOptimizations(context)
-    }
-    val screenCaptureLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { res ->
-        val granted = res.resultCode == Activity.RESULT_OK && res.data != null
-        screenGrabGranted = granted
-        if (granted) onScreenProjectionGranted(res.resultCode, res.data)
-    }
-    val avatarPickerLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.GetContent()
-    ) { uri ->
-        if (uri != null) {
-            val savedPath = saveAvatarToInternalStorage(context, session.userId, uri)
-            if (savedPath != null) {
-                vault.saveAvatarPath(session.userId, savedPath)
-                avatarPath = savedPath
-            }
-        }
-    }
+    var callState by remember { mutableStateOf("Idle") }
+    var pendingCallAfterMic by remember { mutableStateOf(false) }
 
     val alerts = remember { mutableStateListOf<TriageAlert>() }
     val meetings = remember { mutableStateListOf<CalendarMeeting>() }
@@ -691,7 +663,7 @@ private fun AuthenticatedDrawerWorkspace(
         mutableStateListOf(
             ChatEntry(
                 isUser = false,
-                text = "Hi ${session.displayName}! Ask me to open Meet/Gmail, ring a wakeup alarm, start the Floating Sound Orb, or answer questions via your Render server.",
+                text = "Hi ${session.displayName}! Tap Call HeyChatbot to speak, or ask me to open Meet/Gmail, ring a wakeup alarm, or start the Floating Sound Orb.",
                 actions = listOf(
                     AssistantAction("schedule_test_alarm", "Test Wakeup Alarm", "5"),
                     AssistantAction("open_url", "Open Google Meet", "https://meet.google.com"),
@@ -721,15 +693,17 @@ private fun AuthenticatedDrawerWorkspace(
         }
     }
 
-    fun askServerAssistant(rawPrompt: String) {
+    var voiceCallRef by remember { mutableStateOf<VoiceCallManager?>(null) }
+
+    fun askServerAssistant(rawPrompt: String, speakResponse: Boolean = false) {
         val prompt = rawPrompt.trim()
         if (prompt.isBlank() || assistantBusy) return
         chatFeed.add(ChatEntry(isUser = true, text = prompt))
         assistantBusy = true
         scope.launch {
             val httpBase = AwsWebSocketClient.deriveHttpBaseUrl(
-                vault.getHttpApiUrl() ?: vault.getWsUrl(),
-            ).orEmpty()
+                vault.getHttpApiUrl(),
+            ) ?: vault.getHttpApiUrl()
             val authTok = vault.getSessionToken() ?: vault.getWsAuthToken().orEmpty()
             val result = withContext(Dispatchers.IO) {
                 AwsWebSocketClient({}, {}, {}, {}).sendAiChat(httpBase, authTok, prompt)
@@ -742,10 +716,82 @@ private fun AuthenticatedDrawerWorkspace(
                     actions = result.actions,
                 )
             )
-            // Automatically trigger safe explicit non-destructive actions requested
+            if (speakResponse) {
+                voiceCallRef?.speakReply(result.reply)
+            }
             result.actions.firstOrNull {
                 it.type in setOf("schedule_test_alarm", "start_orb", "open_tab")
             }?.let { autoAct -> executeAssistantAction(autoAct) }
+        }
+    }
+
+    val voiceCall = remember {
+        VoiceCallManager(
+            context = context,
+            onStateChanged = { state ->
+                callState = state
+                if (state != "Idle") status = "Call: $state" else if (!emergencyMuted) status = "Idle"
+            },
+            onSpokenQuery = { spoken ->
+                selectedSection = 1
+                askServerAssistant(spoken, speakResponse = true)
+            },
+        )
+    }
+    voiceCallRef = voiceCall
+    DisposableEffect(Unit) {
+        onDispose { voiceCall.destroy() }
+    }
+
+    fun toggleVoiceCall() {
+        if (voiceCall.isCallActive) {
+            voiceCall.stopCall()
+            return
+        }
+        if (emergencyMuted) {
+            callState = "Unmute Privacy Mute first"
+            return
+        }
+        if (!micGranted) {
+            pendingCallAfterMic = true
+            return
+        }
+        voiceCall.startCall()
+    }
+
+    val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        micGranted = granted
+        if (granted && pendingCallAfterMic) {
+            pendingCallAfterMic = false
+            voiceCall.startCall()
+        }
+    }
+    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        notifGranted = it
+    }
+    val settingsRefreshLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        exactAlarmGranted = MeetingAlarmScheduler.canScheduleExactAlarms(context)
+        overlayGranted = Settings.canDrawOverlays(context)
+        batteryUnrestricted = isIgnoringBatteryOptimizations(context)
+    }
+    val screenCaptureLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        val granted = res.resultCode == Activity.RESULT_OK && res.data != null
+        screenGrabGranted = granted
+        if (granted) onScreenProjectionGranted(res.resultCode, res.data)
+    }
+    val avatarPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            val savedPath = saveAvatarToInternalStorage(context, session.userId, uri)
+            if (savedPath != null) {
+                vault.saveAvatarPath(session.userId, savedPath)
+                avatarPath = savedPath
+            }
         }
     }
 
@@ -925,6 +971,7 @@ private fun AuthenticatedDrawerWorkspace(
                         onEmergencyMuteChanged = { muted ->
                             emergencyMuted = muted
                             if (muted) {
+                                voiceCall.stopCall()
                                 onDisconnectRequested()
                                 onStopFloatingOrb()
                                 status = "Muted (Privacy Kill Switch)"
@@ -933,35 +980,59 @@ private fun AuthenticatedDrawerWorkspace(
                             }
                         },
                         onConnect = {
-                            val resolvedWs = vault.getWsUrl()?.takeIf { it.isNotBlank() }
-                                ?: AwsWebSocketClient.deriveWsUrl(vault.getHttpApiUrl())
+                            val resolvedWs = vault.getWsUrl()
                             val resolvedTok = vault.getWsAuthToken()?.takeIf { it.isNotBlank() }
                                 ?: vault.getSessionToken()
-                            if (!emergencyMuted && !resolvedWs.isNullOrBlank() && !resolvedTok.isNullOrBlank()) {
-                                onConnectRequested(
-                                    resolvedWs,
-                                    resolvedTok,
-                                    { status = it },
-                                    { alerts.add(0, it) },
-                                    { list ->
-                                        meetings.clear()
-                                        meetings.addAll(list)
-                                    },
-                                    { reply ->
-                                        chatFeed.add(
-                                            ChatEntry(
-                                                isUser = false,
-                                                text = reply.reply,
-                                                actions = reply.actions,
-                                            )
+                                ?: ""
+                            if (!emergencyMuted && resolvedWs.isNotBlank()) {
+                                scope.launch {
+                                    val tok = if (resolvedTok.isBlank() || resolvedTok.startsWith("local.")) {
+                                        withContext(Dispatchers.IO) {
+                                            AwsWebSocketClient({}, {}, {}, {})
+                                                .fetchDeviceSessionToken(vault.getHttpApiUrl())
+                                        }.orEmpty()
+                                    } else {
+                                        resolvedTok
+                                    }
+                                    if (tok.isNotBlank()) {
+                                        onConnectRequested(
+                                            resolvedWs,
+                                            tok,
+                                            { status = it },
+                                            { alerts.add(0, it) },
+                                            { list ->
+                                                meetings.clear()
+                                                meetings.addAll(list)
+                                            },
+                                            { reply ->
+                                                chatFeed.add(
+                                                    ChatEntry(
+                                                        isUser = false,
+                                                        text = reply.reply,
+                                                        actions = reply.actions,
+                                                    )
+                                                )
+                                            },
                                         )
-                                    },
-                                )
+                                    } else {
+                                        status = "Offline / Ready locally"
+                                    }
+                                }
                             } else {
                                 selectedSection = 4
                             }
                         },
                         onDisconnect = onDisconnectRequested,
+                        callState = callState,
+                        isCalling = voiceCall.isCallActive,
+                        onToggleCall = {
+                            if (!micGranted && !voiceCall.isCallActive) {
+                                pendingCallAfterMic = true
+                                micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            } else {
+                                toggleVoiceCall()
+                            }
+                        },
                         onOpenAssistant = { selectedSection = 1 },
                         onQuickAsk = { q ->
                             selectedSection = 1
@@ -974,7 +1045,17 @@ private fun AuthenticatedDrawerWorkspace(
                         primaryAccent = primaryAccent,
                         chatFeed = chatFeed,
                         busy = assistantBusy,
-                        onSendPrompt = ::askServerAssistant,
+                        callState = callState,
+                        isCalling = voiceCall.isCallActive,
+                        onToggleCall = {
+                            if (!micGranted && !voiceCall.isCallActive) {
+                                pendingCallAfterMic = true
+                                micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            } else {
+                                toggleVoiceCall()
+                            }
+                        },
+                        onSendPrompt = { q -> askServerAssistant(q, speakResponse = false) },
                         onExecuteAction = ::executeAssistantAction,
                     )
 
@@ -1120,12 +1201,15 @@ private fun DashboardTab(
     onEmergencyMuteChanged: (Boolean) -> Unit,
     onConnect: () -> Unit,
     onDisconnect: () -> Unit,
+    callState: String,
+    isCalling: Boolean,
+    onToggleCall: () -> Unit,
     onOpenAssistant: () -> Unit,
     onQuickAsk: (String) -> Unit,
     onLaunchTrustedUrl: (String) -> Unit,
 ) {
     var quickPrompt by remember { mutableStateOf("") }
-    val hasServer = !vault.getHttpApiUrl().isNullOrBlank() || !vault.getWsUrl().isNullOrBlank()
+    val hasServer = vault.getHttpApiUrl().isNotBlank() || vault.getWsUrl().isNotBlank()
 
     LazyColumn(
         contentPadding = PaddingValues(bottom = 16.dp),
@@ -1175,6 +1259,24 @@ private fun DashboardTab(
                 ) {
                     Text("Disconnect", maxLines = 1)
                 }
+            }
+        }
+        item {
+            Button(
+                onClick = onToggleCall,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (isCalling) Color(0xFFEF4444) else Color(0xFF38BDF8),
+                    contentColor = Color(0xFF04111A),
+                ),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    if (isCalling) "End Voice Call ($callState)" else "Call HeyChatbot (Voice Assistant)",
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
         item {
@@ -1275,12 +1377,31 @@ private fun AssistantTab(
     primaryAccent: Color,
     chatFeed: List<ChatEntry>,
     busy: Boolean,
+    callState: String,
+    isCalling: Boolean,
+    onToggleCall: () -> Unit,
     onSendPrompt: (String) -> Unit,
     onExecuteAction: (AssistantAction) -> Unit,
 ) {
     var draft by remember { mutableStateOf("") }
 
     Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Button(
+            onClick = onToggleCall,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = if (isCalling) Color(0xFFEF4444) else primaryAccent,
+                contentColor = Color(0xFF04120C),
+            ),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                if (isCalling) "End Call HeyChatbot ($callState)" else "Call HeyChatbot (Speak & Hear Reply)",
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val quickCmds = listOf(
                 "Ring wakeup alarm",
@@ -1387,11 +1508,7 @@ private fun PermissionsAndApiOptionTab(
     onRequestOverlay: () -> Unit,
     onRequestScreenGrab: () -> Unit,
 ) {
-    var personalApiKey by remember { mutableStateOf(vault.getPersonalMailCalendarApiKey().orEmpty()) }
-    var googleClientId by remember { mutableStateOf(vault.getGoogleClientId().orEmpty()) }
-    var googleRefreshToken by remember { mutableStateOf(vault.getGoogleRefreshToken().orEmpty()) }
-    var wsUrl by remember { mutableStateOf(vault.getWsUrl().orEmpty()) }
-    var wsToken by remember { mutableStateOf(vault.getWsAuthToken().orEmpty()) }
+    var serverUrl by remember { mutableStateOf(vault.getHttpApiUrl()) }
     var savedMsg by remember { mutableStateOf<String?>(null) }
 
     LazyColumn(
@@ -1406,78 +1523,41 @@ private fun PermissionsAndApiOptionTab(
                 border = BorderStroke(1.dp, Color(0xFF263449)),
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Mail & Calendar Connection Method", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(
-                            selected = prefs.mailCalendarMode == "permissions",
-                            onClick = { onUpdatePrefs(prefs.copy(mailCalendarMode = "permissions")) },
-                        )
-                        Text("Option 1: Grant Permissions (Google OAuth)")
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(
-                            selected = prefs.mailCalendarMode == "api_key",
-                            onClick = { onUpdatePrefs(prefs.copy(mailCalendarMode = "api_key")) },
-                        )
-                        Text("Option 2: Paste Personal API Key Instead")
-                    }
-
-                    OutlinedTextField(
-                        value = wsUrl,
-                        onValueChange = { wsUrl = it },
-                        label = { Text("Backend WebSocket URL (wss://...)") },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = wsToken,
-                        onValueChange = { wsToken = it },
-                        label = { Text("Client Auth Token") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth(),
+                    Text("Permissions & Server Connection", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        "Access uses Android runtime & Google permissions directly—no manual API keys required.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFF94A3B8),
                     )
 
-                    if (prefs.mailCalendarMode == "api_key") {
-                        OutlinedTextField(
-                            value = personalApiKey,
-                            onValueChange = { personalApiKey = it },
-                            label = { Text("Paste Your Personal Mail/Calendar API Key") },
-                            visualTransformation = PasswordVisualTransformation(),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    } else {
-                        OutlinedTextField(
-                            value = googleClientId,
-                            onValueChange = { googleClientId = it },
-                            label = { Text("Google OAuth Client ID") },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        OutlinedTextField(
-                            value = googleRefreshToken,
-                            onValueChange = { googleRefreshToken = it },
-                            label = { Text("Google Email & Calendar Refresh Token") },
-                            visualTransformation = PasswordVisualTransformation(),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
+                    OutlinedTextField(
+                        value = serverUrl,
+                        onValueChange = { serverUrl = it },
+                        label = { Text("Server URL (https://...onrender.com)") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
 
                     Button(
                         onClick = {
-                            val derivedWs = AwsWebSocketClient.deriveWsUrl(wsUrl) ?: wsUrl.trim()
-                            val derivedHttp = AwsWebSocketClient.deriveHttpBaseUrl(wsUrl)
-                            if (!derivedHttp.isNullOrBlank()) {
+                            val derivedHttp = AwsWebSocketClient.deriveHttpBaseUrl(serverUrl) ?: serverUrl.trim()
+                            val derivedWs = AwsWebSocketClient.deriveWsUrl(serverUrl) ?: serverUrl.trim()
+                            if (derivedHttp.isNotBlank()) {
                                 vault.saveHttpApiUrl(derivedHttp)
                             }
-                            if (prefs.mailCalendarMode == "api_key") {
-                                vault.savePersonalMailCalendarApiKey(personalApiKey)
+                            if (derivedWs.isNotBlank()) {
+                                vault.saveUserConfig(
+                                    wsUrl = derivedWs,
+                                    wsAuthToken = vault.getWsAuthToken().orEmpty(),
+                                    googleClientId = vault.getGoogleClientId().orEmpty(),
+                                    googleRefreshToken = vault.getGoogleRefreshToken().orEmpty(),
+                                )
                             }
-                            if (derivedWs.isNotBlank() && wsToken.isNotBlank()) {
-                                vault.saveUserConfig(derivedWs, wsToken, googleClientId, googleRefreshToken)
-                            }
-                            savedMsg = "Saved ${prefs.mailCalendarMode} settings (HTTP + WS synced)."
+                            onUpdatePrefs(prefs.copy(mailCalendarMode = "permissions"))
+                            savedMsg = "Permissions & Render connection saved."
                         },
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp),
-                    ) { Text("Save Mail & Calendar Setup") }
+                    ) { Text("Save Connection & Permissions") }
 
                     if (savedMsg != null) {
                         Text(savedMsg!!, color = primaryAccent, style = MaterialTheme.typography.bodySmall)

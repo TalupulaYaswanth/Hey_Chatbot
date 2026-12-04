@@ -23,6 +23,7 @@ if str(DESKTOP_ROOT) not in sys.path:
 from security.vault import (  # noqa: E402
     KEY_GOOGLE_OAUTH_CLIENT_ID,
     KEY_GOOGLE_OAUTH_CLIENT_SECRET,
+    KEY_USER_EMAIL,
     KEY_WEBSOCKET_URL,
     SecretVault,
 )
@@ -94,7 +95,10 @@ def prompt_user_setup_gui(
     root.configure(bg=bg)
     root.resizable(False, False)
 
-    ws_url_var = tk.StringVar(value=vault.get_secret(KEY_WEBSOCKET_URL) or "")
+    ws_url_var = tk.StringVar(
+        value=vault.get_secret(KEY_WEBSOCKET_URL) or "wss://hey-chatbot-backend.onrender.com/ws"
+    )
+    user_email_var = tk.StringVar(value=vault.get_secret(KEY_USER_EMAIL) or "")
     ws_token_var = tk.StringVar(value=vault.get_websocket_auth_token() or "")
     client_id_var = tk.StringVar(value=vault.get_secret(KEY_GOOGLE_OAUTH_CLIENT_ID) or "")
     client_secret_var = tk.StringVar(value=vault.get_secret(KEY_GOOGLE_OAUTH_CLIENT_SECRET) or "")
@@ -172,10 +176,11 @@ def prompt_user_setup_gui(
         if is_secret:
             secret_entries.append(entry)
 
-    _add_field(0, "Backend WebSocket URL (wss://...ap-south-1.amazonaws.com/prod)", ws_url_var, False)
-    _add_field(1, "Your Backend Client Auth Token", ws_token_var, True)
-    _add_field(2, "Your Google OAuth Client ID (Desktop App)", client_id_var, False)
-    _add_field(3, "Your Google OAuth Client Secret", client_secret_var, True)
+    _add_field(0, "Your Email ID (for Gmail & Calendar Permissions)", user_email_var, False)
+    _add_field(1, "Backend URL (Render wss://hey-chatbot-backend.onrender.com/ws)", ws_url_var, False)
+    _add_field(2, "Your Backend Client Auth Token", ws_token_var, True)
+    _add_field(3, "Your Google OAuth Client ID (Desktop App)", client_id_var, False)
+    _add_field(4, "Your Google OAuth Client Secret", client_secret_var, True)
 
     def _toggle_visibility() -> None:
         mask = "" if show_secrets_var.get() else "*"
@@ -241,15 +246,16 @@ def prompt_user_setup_gui(
     submit_btn.pack(side="right")
 
     def _save_and_login() -> None:
+        user_email = user_email_var.get().strip().lower()
         ws_url = ws_url_var.get().strip()
         ws_token = ws_token_var.get().strip()
         cid = client_id_var.get().strip()
         csec = client_secret_var.get().strip()
 
-        if not (ws_url and ws_token and cid and csec):
+        if "@" not in user_email or not (ws_url and ws_token and cid and csec):
             messagebox.showwarning(
                 "Missing Fields",
-                "Please fill in the WebSocket URL, Client Auth Token, and your Google OAuth Client ID/Secret.",
+                "Please enter your valid Email ID, Backend URL, Client Auth Token, and Google OAuth credentials.",
             )
             return
 
@@ -273,6 +279,7 @@ def prompt_user_setup_gui(
                 return
 
             def _on_ok() -> None:
+                vault.set_secret(KEY_USER_EMAIL, user_email)
                 vault.set_secret(KEY_WEBSOCKET_URL, ws_url)
                 vault.set_websocket_auth_token(ws_token)
                 vault.set_secret(KEY_GOOGLE_OAUTH_CLIENT_ID, cid)

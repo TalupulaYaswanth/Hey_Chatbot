@@ -5,9 +5,8 @@ Features:
   sessions persist across restarts until explicit Logout.
 - Left Side Header: Logo, circular user profile photo, @userId, Email, active
   profile badge, custom theme color accent, navigation rail, and Logout.
-- Two Mail & Calendar Connection Modes:
-  1. Grant Permissions (Google OAuth + Allow/Deny switches)
-  2. Paste API Key (direct personal Mail/Calendar API Key stored in Vault)
+- Email & Calendar Permissions: Asks the user's email and grants Gmail/Calendar
+  access via Google OAuth consent + Allow/Deny toggles (no manual API key prompt).
 - Theme Customization: Curated color palette swatches + custom hex + avatar upload.
 - Siri / Gravity Floating Bar: Always-on-top orb adopting user's theme color.
 """
@@ -33,7 +32,7 @@ from security.auth_client import AuthClient, UserProfile  # noqa: E402
 from security.onboarding import prompt_user_setup_gui  # noqa: E402
 from security.vault import (  # noqa: E402
     KEY_HTTP_API_URL,
-    KEY_USER_MAIL_CALENDAR_API_KEY,
+    KEY_USER_EMAIL,
     KEY_WEBSOCKET_URL,
     SecretVault,
 )
@@ -598,7 +597,7 @@ class HeyChatbotDesktopStudio:
         )
         tk.Label(
             user_card,
-            text=f"Mode: {'Permissions' if profile.mail_calendar_mode == 'permissions' else 'API Key'}",
+            text="Access: Permissions Mode",
             font=("Segoe UI", 8, "bold"),
             bg=CARD_BG,
             fg=ACCENT_BLUE,
@@ -617,7 +616,7 @@ class HeyChatbotDesktopStudio:
             ("Siri / Gravity Co-Pilot", "copilot"),
             ("Discussions & Charts", "discussions"),
             ("Meetings & Alarms", "meetings"),
-            ("Mail & Calendar (2 Options)", "oauth"),
+            ("Email & Calendar Permissions", "oauth"),
             ("Profile, Photo & Colors", "profile"),
         ]
         for label, key in nav_items:
@@ -936,19 +935,18 @@ class HeyChatbotDesktopStudio:
             elif page == "oauth":
                 tk.Label(
                     content,
-                    text="Mail & Calendar Connection Options",
+                    text="Email & Calendar Permissions",
                     font=("Segoe UI", 17, "bold"),
                     bg=BG_DARK,
                     fg=FG_PRIMARY,
                 ).pack(anchor="w", pady=(0, 6))
                 tk.Label(
                     content,
-                    text="Choose Option 1 (Grant Permissions via OAuth) or Option 2 (Paste Your Personal API Key).",
+                    text="Enter your email ID and grant permissions to access Gmail & Google Calendar.",
                     bg=BG_DARK,
                     fg=FG_MUTED,
                 ).pack(anchor="w", pady=(0, 14))
 
-                mode_choice = tk.StringVar(value=profile.mail_calendar_mode)
                 opt_card = tk.Frame(
                     content,
                     bg=CARD_BG,
@@ -959,63 +957,59 @@ class HeyChatbotDesktopStudio:
                 )
                 opt_card.pack(fill="x")
 
-                tk.Radiobutton(
+                email_perm_v = tk.StringVar(
+                    value=profile.email or (self.vault.get_secret(KEY_USER_EMAIL) or "")
+                )
+                allow_gmail_v = tk.BooleanVar(value=True)
+                allow_cal_v = tk.BooleanVar(value=True)
+
+                tk.Label(
                     opt_card,
-                    text="Option 1: Grant Email & Calendar Permissions (Google OAuth Consent)",
-                    variable=mode_choice,
-                    value="permissions",
+                    text="Email ID for Gmail & Calendar Permissions",
+                    font=("Segoe UI", 10, "bold"),
                     bg=CARD_BG,
                     fg=FG_PRIMARY,
-                    selectcolor=INPUT_BG,
-                    font=("Segoe UI", 10, "bold"),
                 ).pack(anchor="w", pady=(0, 6))
-                tk.Button(
-                    opt_card,
-                    text="Allow Email & Calendar Permissions (OAuth Wizard)",
-                    command=lambda: threading.Thread(
-                        target=prompt_user_setup_gui, args=(self.vault,), daemon=True
-                    ).start(),
-                    bg=accent,
-                    fg="#05130D",
-                    relief="flat",
-                    font=("Segoe UI", 9, "bold"),
-                    padx=14,
-                    pady=8,
-                ).pack(anchor="w", padx=(22, 0), pady=(0, 14))
-
-                tk.Radiobutton(
-                    opt_card,
-                    text="Option 2: Paste Personal Mail/Calendar API Key (Skip OAuth Permission Prompt)",
-                    variable=mode_choice,
-                    value="api_key",
-                    bg=CARD_BG,
-                    fg=FG_PRIMARY,
-                    selectcolor=INPUT_BG,
-                    font=("Segoe UI", 10, "bold"),
-                ).pack(anchor="w", pady=(4, 6))
-
-                api_key_v = tk.StringVar(value=self.vault.get_secret(KEY_USER_MAIL_CALENDAR_API_KEY) or "")
                 tk.Entry(
                     opt_card,
-                    textvariable=api_key_v,
+                    textvariable=email_perm_v,
                     bg=INPUT_BG,
                     fg=FG_PRIMARY,
+                    insertbackground=FG_PRIMARY,
                     relief="flat",
-                    show="*",
                     width=52,
-                ).pack(anchor="w", padx=(22, 0), ipady=6, pady=(0, 10))
+                ).pack(anchor="w", ipady=6, pady=(0, 10))
 
-                def _save_mode_or_key() -> None:
-                    mode = mode_choice.get()
-                    if mode == "api_key":
-                        key_val = api_key_v.get().strip()
-                        if not key_val:
-                            messagebox.showwarning("API Key Required", "Please paste your API key or choose Option 1.")
-                            return
-                        self.vault.set_secret(KEY_USER_MAIL_CALENDAR_API_KEY, key_val)
+                tk.Checkbutton(
+                    opt_card,
+                    text="Allow Gmail Email Access (urgent internship & interview triage)",
+                    variable=allow_gmail_v,
+                    bg=CARD_BG,
+                    fg=FG_PRIMARY,
+                    selectcolor=INPUT_BG,
+                    activebackground=CARD_BG,
+                    activeforeground=FG_PRIMARY,
+                ).pack(anchor="w", pady=2)
+                tk.Checkbutton(
+                    opt_card,
+                    text="Allow Google Calendar Access (meeting sync & sleep-wake alarms)",
+                    variable=allow_cal_v,
+                    bg=CARD_BG,
+                    fg=FG_PRIMARY,
+                    selectcolor=INPUT_BG,
+                    activebackground=CARD_BG,
+                    activeforeground=FG_PRIMARY,
+                ).pack(anchor="w", pady=(2, 12))
+
+                def _grant_email_permissions() -> None:
+                    clean_email = email_perm_v.get().strip().lower()
+                    if "@" not in clean_email:
+                        messagebox.showwarning("Email Required", "Please enter your valid email ID to grant permissions.")
+                        return
+                    self.vault.set_secret(KEY_USER_EMAIL, clean_email)
                     updated = UserProfile(
                         user_id=profile.user_id,
-                        email=profile.email,
+                        email=clean_email,
                         display_name=profile.display_name,
                         active_profile=profile.active_profile,
                         alarm_lead_minutes=profile.alarm_lead_minutes,
@@ -1023,23 +1017,41 @@ class HeyChatbotDesktopStudio:
                         auth_provider=profile.auth_provider,
                         accent_color_hex=profile.accent_color_hex,
                         avatar_path=profile.avatar_path,
-                        mail_calendar_mode=mode,
+                        mail_calendar_mode="permissions",
                     )
                     self._active_profile = self.auth_client.update_profile(updated)
-                    messagebox.showinfo("Saved", f"Mail & Calendar configured using mode: {mode}.")
+                    messagebox.showinfo(
+                        "Permissions Granted",
+                        f"Email & Calendar permissions saved for {clean_email}.",
+                    )
                     self._render()
 
+                btn_row = tk.Frame(opt_card, bg=CARD_BG)
+                btn_row.pack(fill="x", pady=(4, 0))
                 tk.Button(
-                    opt_card,
-                    text="Save Connection Preference",
-                    command=_save_mode_or_key,
+                    btn_row,
+                    text="Grant Email & Calendar Permissions",
+                    command=_grant_email_permissions,
+                    bg=accent,
+                    fg="#05130D",
+                    relief="flat",
+                    font=("Segoe UI", 9, "bold"),
+                    padx=14,
+                    pady=8,
+                ).pack(side="left", padx=(0, 10))
+                tk.Button(
+                    btn_row,
+                    text="Authorize via Google Browser Consent",
+                    command=lambda: threading.Thread(
+                        target=prompt_user_setup_gui, args=(self.vault,), daemon=True
+                    ).start(),
                     bg=ACCENT_BLUE,
                     fg="#082F49",
                     relief="flat",
                     font=("Segoe UI", 9, "bold"),
                     padx=14,
                     pady=8,
-                ).pack(anchor="w", padx=(22, 0))
+                ).pack(side="left")
 
             elif page == "profile":
                 tk.Label(

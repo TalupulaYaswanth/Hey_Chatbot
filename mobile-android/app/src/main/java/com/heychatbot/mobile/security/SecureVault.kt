@@ -92,7 +92,8 @@ class SecureVault(context: Context) {
         prefs.edit().putString(KEY_HTTP_API_URL, httpUrl.trim().trimEnd('/')).apply()
     }
 
-    fun getHttpApiUrl(): String? = prefs.getString(KEY_HTTP_API_URL, null)
+    fun getHttpApiUrl(): String =
+        prefs.getString(KEY_HTTP_API_URL, null)?.takeIf { it.isNotBlank() } ?: DEFAULT_HTTP_API_URL
 
     fun saveSession(userId: String, email: String, displayName: String, sessionToken: String, authProvider: String) {
         prefs.edit()
@@ -136,7 +137,8 @@ class SecureVault(context: Context) {
 
     fun getScheduledMeetingsJson(): String? = prefs.getString(KEY_SCHEDULED_MEETINGS_JSON, null)
 
-    fun getWsUrl(): String? = prefs.getString(KEY_WS_URL, null)
+    fun getWsUrl(): String =
+        prefs.getString(KEY_WS_URL, null)?.takeIf { it.isNotBlank() } ?: DEFAULT_WS_URL
     fun getWsAuthToken(): String? = prefs.getString(KEY_WS_AUTH_TOKEN, null)
     fun getGoogleClientId(): String? = prefs.getString(KEY_GOOGLE_CLIENT_ID, null)
     fun getGoogleRefreshToken(): String? = prefs.getString(KEY_GOOGLE_REFRESH_TOKEN, null)
@@ -156,6 +158,8 @@ class SecureVault(context: Context) {
     }
 
     private companion object {
+        const val DEFAULT_HTTP_API_URL = "https://hey-chatbot-backend.onrender.com"
+        const val DEFAULT_WS_URL = "wss://hey-chatbot-backend.onrender.com/ws"
         const val KEY_WS_URL = "ws_url"
         const val KEY_WS_AUTH_TOKEN = "ws_auth_token"
         const val KEY_GOOGLE_CLIENT_ID = "google_client_id"

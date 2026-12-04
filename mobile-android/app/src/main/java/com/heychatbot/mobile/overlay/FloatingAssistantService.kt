@@ -1,11 +1,13 @@
 package com.heychatbot.mobile.overlay
 
+import android.Manifest
 import android.app.Activity
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -32,10 +34,12 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.heychatbot.mobile.alarms.MeetingAlarmScheduler
 import com.heychatbot.mobile.network.AssistantAction
 import com.heychatbot.mobile.network.AwsWebSocketClient
 import com.heychatbot.mobile.security.SecureVault
+import com.heychatbot.mobile.voice.VoiceCallManager
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
 
@@ -56,6 +60,8 @@ class FloatingAssistantService : Service() {
     private var ephemeralToken: String? = null
     private var backendHttpUrl: String? = null
     private var backendAuthToken: String? = null
+    private var voiceCallManager: VoiceCallManager? = null
+    private var callOverlayBtn: Button? = null
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -244,6 +250,17 @@ class FloatingAssistantService : Service() {
             }
         }
 
+        val voiceBtn = Button(this).apply {
+            text = "Call HeyChatbot (Voice)"
+            setTextColor(Color.parseColor("#04111A"))
+            background = GradientDrawable().apply {
+                cornerRadius = 14f
+                setColor(Color.parseColor("#38BDF8"))
+            }
+            setOnClickListener { toggleOverlayVoiceCall() }
+        }
+        callOverlayBtn = voiceBtn
+
         val grabBtn = Button(this).apply {
             text = "Grab Current Screen & Links"
             setTextColor(Color.WHITE)
@@ -267,6 +284,7 @@ class FloatingAssistantService : Service() {
         panel.addView(headerText)
         panel.addView(responseScroll)
         panel.addView(promptInput)
+        panel.addView(voiceBtn)
         panel.addView(askAiBtn)
         panel.addView(grabBtn)
         panel.addView(linksBox)
@@ -327,13 +345,38 @@ class FloatingAssistantService : Service() {
         linksContainer = linksBox
     }
 
-    private fun handleAskServerAi(question: String) {
-        val base = AwsWebSocketClient.deriveHttpBaseUrl(backendHttpUrl)
-        val rawAuth = backendAuthToken.orEmpty()
-        if (base.isNullOrBlank() || rawAuth.isBlank()) {
-            statusLabel?.text = "Save your Render Server URL and sign in first."
+    private fun toggleOverlayVoiceCall() {
+        val existing = voiceCallManager
+        if (existing != null && existing.isCallActive) {
+            existing.stopCall()
+            callOverlayBtn?.text = "Call HeyChatbot (Voice)"
             return
         }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            statusLabel?.text = "Grant Microphone permission in Hey Chatbot Setup first."
+            return
+        }
+        val mgr = existing ?: VoiceCallManager(
+            context = this,
+            onStateChanged = { state ->
+                mainHandler.post {
+                    statusLabel?.text = "Voice Call: $state"
+                    callOverlayBtn?.text = if (state == "Idle") "Call HeyChatbot (Voice)" else "End Voice Call ($state)"
+                }
+            },
+            onSpokenQuery = { spoken ->
+                handleAskServerAi(spoken, speakReply = true)
+            },
+        ).also { voiceCallManager = it }
+        mgr.startCall()
+    }
+
+    private fun handleAskServerAi(question: String, speakReply: Boolean = false) {
+        val base = AwsWebSocketClient.deriveHttpBaseUrl(backendHttpUrl)
+            ?: "https://hey-chatbot-backend.onrender.com"
+        val rawAuth = backendAuthToken.orEmpty()
         statusLabel?.text = "Asking Hey Chatbot on Render..."
         ioExecutor.execute {
             val helper = AwsWebSocketClient({}, {}, {}, {})
@@ -341,6 +384,9 @@ class FloatingAssistantService : Service() {
             mainHandler.post {
                 statusLabel?.text = resp.reply
                 renderAssistantActions(resp.actions)
+                if (speakReply) {
+                    voiceCallManager?.speakReply(resp.reply)
+                }
             }
         }
     }
@@ -489,6 +535,7 @@ class FloatingAssistantService : Service() {
     }
 
     override fun onDestroy() {
+        voiceCallManager?.destroy()
         rootOverlayView?.let { runCatching { windowManager.removeView(it) } }
         mediaProjection?.stop()
         ioExecutor.shutdownNow()

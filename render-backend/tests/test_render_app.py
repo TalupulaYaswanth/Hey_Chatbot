@@ -219,6 +219,19 @@ class TestRenderBackend(unittest.TestCase):
         self.assertIn("schedule_test_alarm", types_returned)
         self.assertIn("open_url", types_returned)
 
+    def test_device_session_token_works_with_ai_chat(self) -> None:
+        dev = self.client.post("/auth/device-session", json={"deviceLabel": "android"})
+        self.assertEqual(dev.status_code, 200)
+        tok = dev.json()["sessionToken"]
+        with patch.dict(os.environ, {"GEMINI_API_KEY": ""}, clear=False):
+            res = self.client.post(
+                "/ai/chat",
+                headers={"Authorization": f"Bearer {tok}"},
+                json={"prompt": "Start floating orb"},
+            )
+        self.assertEqual(res.status_code, 200)
+        self.assertIn("start_orb", {a["type"] for a in res.json()["actions"]})
+
 
 if __name__ == "__main__":
     unittest.main()
