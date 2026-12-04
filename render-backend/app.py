@@ -390,6 +390,12 @@ def _infer_assistant_actions(prompt: str, extra_text: str = "") -> list[dict[str
         _push("open_url", "Open Gmail Inbox", "https://mail.google.com/mail/u/0/#inbox")
     if "calendar" in lower:
         _push("open_url", "Open Google Calendar", "https://calendar.google.com")
+    if "leetcode" in lower:
+        _push("open_url", "Open LeetCode", "https://leetcode.com")
+    if "codeforces" in lower:
+        _push("open_url", "Open Codeforces", "https://codeforces.com")
+    if "zoom" in lower:
+        _push("open_url", "Open Zoom", "https://zoom.us")
     if any(w in lower for w in ("chart", "analytics", "discussion", "history")):
         _push("open_tab", "View Charts & Discussions", "charts")
     return actions[:4]
@@ -399,6 +405,7 @@ def _chat_payload(prompt: str) -> dict[str, Any]:
     clean_actions: list[dict[str, str]] = []
     reply = ""
     source = "gemini"
+    error_detail = ""
     try:
         sys_prompt = (
             "You are Hey Chatbot, a concise Android & Desktop AI Co-Pilot. "
@@ -435,6 +442,7 @@ def _chat_payload(prompt: str) -> dict[str, Any]:
     except Exception as exc:
         logger.warning("Gemini AI chat fallback triggered: %s", exc)
         source = f"fallback:{type(exc).__name__}"
+        error_detail = redact_sensitive_text(str(exc))[:240]
         reply = (
             "Assistant actions prepared locally for your request. "
             "Tap any action button below."
@@ -442,7 +450,10 @@ def _chat_payload(prompt: str) -> dict[str, Any]:
 
     if not clean_actions:
         clean_actions = _infer_assistant_actions(prompt, reply)
-    return {"reply": reply or "Ready to assist.", "actions": clean_actions, "source": source}
+    out: dict[str, Any] = {"reply": reply or "Ready to assist.", "actions": clean_actions, "source": source}
+    if error_detail:
+        out["errorDetail"] = error_detail
+    return out
 
 
 def create_app(db_path: Path | None = None) -> FastAPI:
