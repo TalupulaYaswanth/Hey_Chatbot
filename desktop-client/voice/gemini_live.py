@@ -80,9 +80,11 @@ def build_live_client(api_key: str | None = None) -> genai.Client:
     if not resolved_key:
         raise ValueError("Gemini ephemeral token or GEMINI_API_KEY must be provided")
     use_vertex_express = resolved_key.startswith("AQ.")
+    if use_vertex_express:
+        return genai.Client(vertexai=True, api_key=resolved_key)
     api_version = "v1alpha" if resolved_key.startswith("auth_tokens/") else "v1beta"
     return genai.Client(
-        vertexai=use_vertex_express,
+        vertexai=False,
         api_key=resolved_key,
         http_options=types.HttpOptions(api_version=api_version),
     )

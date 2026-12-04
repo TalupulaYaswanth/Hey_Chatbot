@@ -161,8 +161,11 @@ def _sanitize_profile(user_item: dict[str, Any]) -> dict[str, Any]:
 
 def _build_gemini_client(api_version: str = "v1beta") -> genai.Client:
     api_key = get_gemini_api_key()
+    if api_key.startswith("AQ."):
+        # Vertex AI Express uses default v1/v1beta1 endpoints; v1beta is AI Studio only.
+        return genai.Client(vertexai=True, api_key=api_key)
     return genai.Client(
-        vertexai=api_key.startswith("AQ."),
+        vertexai=False,
         api_key=api_key,
         http_options={"api_version": api_version},
     )
@@ -395,6 +398,7 @@ def _infer_assistant_actions(prompt: str, extra_text: str = "") -> list[dict[str
 def _chat_payload(prompt: str) -> dict[str, Any]:
     clean_actions: list[dict[str, str]] = []
     reply = ""
+    source = "gemini"
     try:
         sys_prompt = (
             "You are Hey Chatbot, a concise Android & Desktop AI Co-Pilot. "
@@ -430,6 +434,7 @@ def _chat_payload(prompt: str) -> dict[str, Any]:
             reply = redact_sensitive_text(plain_res.text or "")[:1500]
     except Exception as exc:
         logger.warning("Gemini AI chat fallback triggered: %s", exc)
+        source = f"fallback:{type(exc).__name__}"
         reply = (
             "Assistant actions prepared locally for your request. "
             "Tap any action button below."
@@ -437,7 +442,7 @@ def _chat_payload(prompt: str) -> dict[str, Any]:
 
     if not clean_actions:
         clean_actions = _infer_assistant_actions(prompt, reply)
-    return {"reply": reply or "Ready to assist.", "actions": clean_actions}
+    return {"reply": reply or "Ready to assist.", "actions": clean_actions, "source": source}
 
 
 def create_app(db_path: Path | None = None) -> FastAPI:
