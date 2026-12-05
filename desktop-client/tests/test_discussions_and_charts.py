@@ -67,6 +67,37 @@ class TestDiscussionsStore(unittest.TestCase):
             self.assertEqual(triggered.category, "ACADEMIC")
             self.assertIn("OS lab assignment Friday", store.build_local_context_summary("yash_01"))
 
+            from storage.triggers_store import AppTriggersStore, is_safe_https_trigger_url
+
+            self.assertTrue(is_safe_https_trigger_url("https://meet.google.com/abc-defg-hij"))
+            self.assertFalse(is_safe_https_trigger_url("http://meet.google.com/abc-defg-hij"))
+            self.assertFalse(is_safe_https_trigger_url("https://127.0.0.1/meet"))
+
+            trig_store = AppTriggersStore(
+                db_path=tmp_path / "triggers.db",
+                files_dir=tmp_path / "triggers",
+            )
+            link_trig = trig_store.add_link_trigger(
+                user_id="yash_01",
+                title="Placement Meet",
+                url="https://meet.google.com/xyz-abcd-efg",
+                action_mode="OPEN_WITH_ALARM",
+            )
+            self.assertEqual(link_trig.kind, "LINK")
+
+            app_trig = trig_store.add_app_trigger(
+                user_id="yash_01",
+                title="Open Code Editor",
+                app_name="VS Code",
+                app_target="Code.exe",
+                action_mode="OPEN_NOW",
+                trigger_phrase="open coding",
+            )
+            self.assertEqual(app_trig.kind, "APP")
+            self.assertEqual(trig_store.find_matching_trigger("yash_01", "please open coding now").trigger_id, app_trig.trigger_id)
+            trig_store.delete_trigger("yash_01", link_trig.trigger_id)
+            self.assertEqual(len(trig_store.list_triggers("yash_01")), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

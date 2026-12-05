@@ -3,6 +3,7 @@ package com.heychatbot.mobile.network
 import com.heychatbot.mobile.alarms.MeetingAlarmScheduler
 import com.heychatbot.mobile.overlay.ScreenGrabAnalyzer
 import com.heychatbot.mobile.security.AuthRepository
+import com.heychatbot.mobile.storage.AppTriggersStore
 import com.heychatbot.mobile.storage.DiscussionMessage
 import com.heychatbot.mobile.storage.DiscussionRecord
 import com.heychatbot.mobile.storage.DiscussionsStore
@@ -132,5 +133,14 @@ class AwsWebSocketClientTest {
         )
         assertTrue(resp.reply.contains("Hey Chatbot"))
         assertTrue(resp.actions.any { it.type == "save_discussion" })
+    }
+
+    @Test
+    fun linkTriggerUrlAllowlistValidatesHttpsPublicHosts() {
+        assertTrue(AppTriggersStore.isSafeHttpsTriggerUrl("https://meet.google.com/abc-defg-hij"))
+        assertTrue(AppTriggersStore.isSafeHttpsTriggerUrl("https://zoom.us/j/123456"))
+        assertFalse(AppTriggersStore.isSafeHttpsTriggerUrl("http://meet.google.com/abc-defg-hij"))
+        assertFalse(AppTriggersStore.isSafeHttpsTriggerUrl("https://192.168.1.10/login"))
+        assertFalse(AppTriggersStore.isSafeHttpsTriggerUrl("https://localhost/test"))
     }
 }

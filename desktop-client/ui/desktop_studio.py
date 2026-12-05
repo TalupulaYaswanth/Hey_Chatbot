@@ -33,6 +33,7 @@ from security.auth_client import AuthClient, UserProfile  # noqa: E402
 from security.onboarding import KEY_LAUNCH_PERMISSIONS_PROMPTED  # noqa: E402
 from security.vault import KEY_USER_EMAIL, SecretVault  # noqa: E402
 from storage.discussions_store import DISCUSSION_CATEGORIES, DiscussionsStore  # noqa: E402
+from storage.triggers_store import AppTriggersStore, discover_installed_windows_apps  # noqa: E402
 from ui.branding import render_circular_avatar, render_logo_image  # noqa: E402
 from ui.charts import draw_bar_chart, draw_donut_chart  # noqa: E402
 from voice.wake_word import WakeWordGate  # noqa: E402
@@ -241,6 +242,7 @@ class HeyChatbotDesktopStudio:
         self.on_authenticated_cb = on_authenticated
         self.on_logged_out_cb = on_logged_out
         self.discussions_store = DiscussionsStore()
+        self.triggers_store = AppTriggersStore()
 
         self.root = tk.Tk()
         self.root.title("Hey Chatbot - AI Co-Pilot Studio")
@@ -318,6 +320,14 @@ class HeyChatbotDesktopStudio:
         elif act_type == "open_tab":
             self._active_page = "discussions" if target == "charts" else ("meetings" if target == "meetings" else "copilot")
             self._render()
+        elif act_type == "run_trigger" and profile is not None:
+            matched = next((t for t in self.triggers_store.list_triggers(profile.user_id) if t.trigger_id == target), None)
+            if matched is not None:
+                self.triggers_store.execute_trigger(
+                    matched,
+                    speak_fn=speak_text_async,
+                    alarm_fn=lambda msg: messagebox.showinfo("Hey Chatbot Trigger", msg),
+                )
 
     def _send_copilot_message(self, raw_prompt: str, speak_reply: bool = False) -> None:
         profile = self._active_profile
@@ -330,10 +340,13 @@ class HeyChatbotDesktopStudio:
             self._render()
 
         def _worker() -> None:
+            local_match = self.triggers_store.find_matching_trigger(profile.user_id, prompt)
             local_ctx = self.discussions_store.build_local_context_summary(profile.user_id)
             res = self.auth_client.ask_ai_chat(prompt, local_context=local_ctx)
             reply = str(res.get("reply") or "Ready to assist.")
             actions = list(res.get("actions") or [])
+            if local_match is not None:
+                actions.insert(0, {"type": "run_trigger", "label": f"Trigger: {local_match.title}", "target": local_match.trigger_id})
             saved_rec = self.discussions_store.save_chat_and_trigger(
                 user_id=profile.user_id,
                 prompt=prompt,
@@ -348,6 +361,16 @@ class HeyChatbotDesktopStudio:
             def _done() -> None:
                 self._chat_busy = False
                 self._chat_entries.append({"is_user": False, "text": reply, "actions": actions})
+                if local_match is not None and (
+                    prompt.lower().startswith("open ")
+                    or "trigger" in prompt.lower()
+                    or "launch" in prompt.lower()
+                ):
+                    self.triggers_store.execute_trigger(
+                        local_match,
+                        speak_fn=speak_text_async,
+                        alarm_fn=lambda msg: messagebox.showinfo("Hey Chatbot Trigger", msg),
+                    )
                 for auto_act in actions:
                     if auto_act.get("type") in ("schedule_test_alarm", "start_orb"):
                         self._execute_local_action(auto_act)
@@ -855,6 +878,17 @@ class HeyChatbotDesktopStudio:
                     font=("Segoe UI", 8),
                     padx=10,
                     pady=7,
+                ).pack(side="left", padx=(0, 6))
+                tk.Button(
+                    btn_row,
+                    text="+ Add Trigger (Link or App)",
+                    command=lambda: self._open_add_trigger_popup(profile),
+                    bg=CARD_BG,
+                    fg=ACCENT_BLUE,
+                    relief="flat",
+                    font=("Segoe UI", 8, "bold"),
+                    padx=10,
+                    pady=7,
                 ).pack(side="left")
 
                 quick_row = tk.Frame(content, bg=BG_DARK)
@@ -1136,18 +1170,97 @@ class HeyChatbotDesktopStudio:
                     ).pack(side="right")
 
             elif page == "meetings":
+                m_head = tk.Frame(content, bg=BG_DARK)
+                m_head.pack(fill="x", pady=(0, 12))
                 tk.Label(
-                    content,
-                    text="Synced Meetings & Auto-Launch",
+                    m_head,
+                    text="Meetings, Link Triggers & Installed App Triggers",
                     font=("Segoe UI", 17, "bold"),
                     bg=BG_DARK,
                     fg=FG_PRIMARY,
-                ).pack(anchor="w", pady=(0, 12))
-                meetings = list(self.tool_ctx.upcoming_meetings)
-                if not meetings:
+                ).pack(side="left")
+                tk.Button(
+                    m_head,
+                    text="+ Add Trigger (Link or App)",
+                    command=lambda: self._open_add_trigger_popup(profile),
+                    bg=accent,
+                    fg="#05130D",
+                    relief="flat",
+                    font=("Segoe UI", 9, "bold"),
+                    padx=12,
+                    pady=7,
+                ).pack(side="right")
+
+                saved_trigs = self.triggers_store.list_triggers(profile.user_id)
+                if saved_trigs:
                     tk.Label(
                         content,
-                        text="No synced meetings yet. Connect your Mail & Calendar option first.",
+                        text=f"My Saved Triggers ({len(saved_trigs)})",
+                        font=("Segoe UI", 11, "bold"),
+                        bg=BG_DARK,
+                        fg=FG_PRIMARY,
+                    ).pack(anchor="w", pady=(0, 6))
+                    for trig in saved_trigs:
+                        tc = tk.Frame(
+                            content,
+                            bg=CARD_BG,
+                            padx=14,
+                            pady=10,
+                            highlightbackground=accent,
+                            highlightthickness=1,
+                        )
+                        tc.pack(fill="x", pady=4)
+                        t_left = tk.Frame(tc, bg=CARD_BG)
+                        t_left.pack(side="left", fill="x", expand=True)
+                        kind_lbl = "App Trigger" if trig.kind == "APP" else "Link Trigger"
+                        tk.Label(
+                            t_left,
+                            text=f"{kind_lbl} • {trig.title}",
+                            font=("Segoe UI", 10, "bold"),
+                            bg=CARD_BG,
+                            fg=FG_PRIMARY,
+                        ).pack(anchor="w")
+                        sub_txt = (
+                            f"{trig.app_name} ({trig.action_mode})"
+                            if trig.kind == "APP"
+                            else trig.target_url
+                        )
+                        tk.Label(t_left, text=sub_txt, font=("Segoe UI", 8), bg=CARD_BG, fg=FG_MUTED).pack(anchor="w")
+                        tk.Button(
+                            tc,
+                            text="Trigger",
+                            command=lambda tr=trig: self.triggers_store.execute_trigger(
+                                tr,
+                                speak_fn=speak_text_async,
+                                alarm_fn=lambda msg: messagebox.showinfo("Hey Chatbot Trigger", msg),
+                            ),
+                            bg=accent,
+                            fg="#05130D",
+                            relief="flat",
+                            font=("Segoe UI", 8, "bold"),
+                            padx=10,
+                            pady=4,
+                        ).pack(side="right", padx=(6, 0))
+                        tk.Button(
+                            tc,
+                            text="Del",
+                            command=lambda tid=trig.trigger_id: (
+                                self.triggers_store.delete_trigger(profile.user_id, tid),
+                                _render_content(),
+                            ),
+                            bg=DANGER,
+                            fg=FG_PRIMARY,
+                            relief="flat",
+                            font=("Segoe UI", 8, "bold"),
+                            padx=8,
+                            pady=4,
+                        ).pack(side="right")
+
+                meetings = list(self.tool_ctx.upcoming_meetings)
+                if not meetings and not saved_trigs:
+                    tk.Label(
+                        content,
+                        text="No synced meetings or custom triggers yet. Click '+ Add Trigger (Link or App)' above.",
                         bg=BG_DARK,
                         fg=FG_MUTED,
                     ).pack(anchor="w")
@@ -1438,6 +1551,289 @@ class HeyChatbotDesktopStudio:
             pady=7,
             font=("Segoe UI", 9, "bold"),
         ).pack(side="right")
+
+    def _open_add_trigger_popup(self, profile: UserProfile) -> None:
+        """Popup asking 2 trigger options: (1) Continue with Link, or (2) App Triggering System."""
+        accent = self._accent()
+        modal = tk.Toplevel(self.root)
+        modal.title("Add New Trigger")
+        modal.geometry("540x480")
+        modal.configure(bg=SIDEBAR_BG)
+        modal.transient(self.root)
+        modal.grab_set()
+
+        container = tk.Frame(modal, bg=SIDEBAR_BG, padx=20, pady=18)
+        container.pack(fill="both", expand=True)
+
+        state: dict[str, Any] = {
+            "mode": "CHOOSE",
+            "apps": discover_installed_windows_apps(),
+            "selected_app": None,
+        }
+
+        def _render_modal() -> None:
+            for w in container.winfo_children():
+                w.destroy()
+
+            mode = state["mode"]
+            if mode == "CHOOSE":
+                tk.Label(
+                    container,
+                    text="Choose Trigger Option",
+                    font=("Segoe UI", 15, "bold"),
+                    bg=SIDEBAR_BG,
+                    fg=FG_PRIMARY,
+                ).pack(anchor="w", pady=(0, 6))
+                tk.Label(
+                    container,
+                    text="Select whether you want to continue with a link or pick an installed application to trigger:",
+                    font=("Segoe UI", 9),
+                    bg=SIDEBAR_BG,
+                    fg=FG_MUTED,
+                    wraplength=490,
+                    justify="left",
+                ).pack(anchor="w", pady=(0, 14))
+
+                c1 = tk.Frame(container, bg=CARD_BG, padx=16, pady=14, highlightbackground=accent, highlightthickness=1, cursor="hand2")
+                c1.pack(fill="x", pady=6)
+                tk.Label(c1, text="1. Continue with any Link", font=("Segoe UI", 11, "bold"), bg=CARD_BG, fg=accent).pack(anchor="w")
+                tk.Label(
+                    c1,
+                    text="Enter a Google Meet, Zoom, Teams, coding, or HTTPS link to launch or ring a reminder.",
+                    font=("Segoe UI", 9),
+                    bg=CARD_BG,
+                    fg=FG_PRIMARY,
+                    wraplength=460,
+                    justify="left",
+                ).pack(anchor="w", pady=(4, 8))
+                tk.Button(
+                    c1,
+                    text="Continue with Link ->",
+                    command=lambda: (state.update({"mode": "LINK"}), _render_modal()),
+                    bg=accent,
+                    fg="#05130D",
+                    relief="flat",
+                    font=("Segoe UI", 9, "bold"),
+                    padx=12,
+                    pady=6,
+                ).pack(anchor="e")
+
+                c2 = tk.Frame(container, bg=CARD_BG, padx=16, pady=14, highlightbackground=ACCENT_BLUE, highlightthickness=1, cursor="hand2")
+                c2.pack(fill="x", pady=6)
+                tk.Label(c2, text="2. App Triggering System", font=("Segoe UI", 11, "bold"), bg=CARD_BG, fg=ACCENT_BLUE).pack(anchor="w")
+                tk.Label(
+                    c2,
+                    text="Select an installed Windows app from your computer and choose what action to perform.",
+                    font=("Segoe UI", 9),
+                    bg=CARD_BG,
+                    fg=FG_PRIMARY,
+                    wraplength=460,
+                    justify="left",
+                ).pack(anchor="w", pady=(4, 8))
+                tk.Button(
+                    c2,
+                    text="Select Installed App ->",
+                    command=lambda: (state.update({"mode": "APP"}), _render_modal()),
+                    bg=ACCENT_BLUE,
+                    fg="#082F49",
+                    relief="flat",
+                    font=("Segoe UI", 9, "bold"),
+                    padx=12,
+                    pady=6,
+                ).pack(anchor="e")
+
+                tk.Button(
+                    container,
+                    text="Cancel",
+                    command=modal.destroy,
+                    bg=CARD_BG,
+                    fg=FG_MUTED,
+                    relief="flat",
+                    padx=14,
+                    pady=6,
+                ).pack(anchor="w", pady=(14, 0))
+
+            elif mode == "LINK":
+                tk.Label(
+                    container,
+                    text="Option 1: Continue with a Link",
+                    font=("Segoe UI", 14, "bold"),
+                    bg=SIDEBAR_BG,
+                    fg=accent,
+                ).pack(anchor="w", pady=(0, 10))
+
+                title_v = tk.StringVar()
+                url_v = tk.StringVar(value="https://meet.google.com")
+                action_v = tk.StringVar(value="OPEN_NOW")
+
+                preset_row = tk.Frame(container, bg=SIDEBAR_BG)
+                preset_row.pack(fill="x", pady=(0, 8))
+                for p_lbl, p_url in [
+                    ("Meet", "https://meet.google.com"),
+                    ("Zoom", "https://zoom.us"),
+                    ("Gmail", "https://mail.google.com/mail/u/0/#inbox"),
+                    ("Calendar", "https://calendar.google.com"),
+                    ("LeetCode", "https://leetcode.com"),
+                ]:
+                    tk.Button(
+                        preset_row,
+                        text=p_lbl,
+                        command=lambda l=p_lbl, u=p_url: (url_v.set(u), title_v.set(title_v.get() or l)),
+                        bg=CARD_BG,
+                        fg=FG_PRIMARY,
+                        relief="flat",
+                        font=("Segoe UI", 8, "bold"),
+                        padx=8,
+                        pady=4,
+                    ).pack(side="left", padx=(0, 4))
+
+                tk.Label(container, text="Trigger Name:", bg=SIDEBAR_BG, fg=FG_MUTED, font=("Segoe UI", 8, "bold")).pack(anchor="w")
+                tk.Entry(container, textvariable=title_v, bg=INPUT_BG, fg=FG_PRIMARY, relief="flat").pack(fill="x", ipady=5, pady=(2, 8))
+                tk.Label(container, text="HTTPS Link (https://...):", bg=SIDEBAR_BG, fg=FG_MUTED, font=("Segoe UI", 8, "bold")).pack(anchor="w")
+                tk.Entry(container, textvariable=url_v, bg=INPUT_BG, fg=FG_PRIMARY, relief="flat").pack(fill="x", ipady=5, pady=(2, 8))
+
+                tk.Label(container, text="Trigger Action:", bg=SIDEBAR_BG, fg=FG_MUTED, font=("Segoe UI", 8, "bold")).pack(anchor="w")
+                act_row = tk.Frame(container, bg=SIDEBAR_BG)
+                act_row.pack(fill="x", pady=(4, 12))
+                for a_val, a_lbl in [
+                    ("OPEN_NOW", "Open Link"),
+                    ("OPEN_WITH_ALARM", "Open + Alarm"),
+                    ("VOICE_ANNOUNCE", "Open + Speak"),
+                ]:
+                    tk.Radiobutton(
+                        act_row,
+                        text=a_lbl,
+                        variable=action_v,
+                        value=a_val,
+                        bg=SIDEBAR_BG,
+                        fg=FG_PRIMARY,
+                        selectcolor=INPUT_BG,
+                    ).pack(side="left", padx=(0, 10))
+
+                def _save_link() -> None:
+                    try:
+                        self.triggers_store.add_link_trigger(
+                            user_id=profile.user_id,
+                            title=title_v.get(),
+                            url=url_v.get(),
+                            action_mode=action_v.get(),
+                        )
+                        modal.destroy()
+                        self._render()
+                    except Exception as exc:
+                        messagebox.showerror("Invalid Link", str(exc))
+
+                b_row = tk.Frame(container, bg=SIDEBAR_BG)
+                b_row.pack(fill="x", pady=(10, 0))
+                tk.Button(b_row, text="<- Back", command=lambda: (state.update({"mode": "CHOOSE"}), _render_modal()), bg=CARD_BG, fg=FG_PRIMARY, relief="flat", padx=12, pady=6).pack(side="left")
+                tk.Button(b_row, text="Save Link Trigger", command=_save_link, bg=accent, fg="#05130D", relief="flat", font=("Segoe UI", 9, "bold"), padx=14, pady=6).pack(side="right")
+
+            elif mode == "APP":
+                tk.Label(
+                    container,
+                    text="Option 2: App Triggering System",
+                    font=("Segoe UI", 14, "bold"),
+                    bg=SIDEBAR_BG,
+                    fg=ACCENT_BLUE,
+                ).pack(anchor="w", pady=(0, 8))
+
+                search_v = tk.StringVar()
+                title_v = tk.StringVar()
+                phrase_v = tk.StringVar()
+                action_v = tk.StringVar(value="OPEN_NOW")
+
+                top_s = tk.Frame(container, bg=SIDEBAR_BG)
+                top_s.pack(fill="x", pady=(0, 6))
+                tk.Entry(top_s, textvariable=search_v, bg=INPUT_BG, fg=FG_PRIMARY, relief="flat").pack(side="left", fill="x", expand=True, ipady=5, padx=(0, 6))
+
+                listbox = tk.Listbox(container, height=7, bg=INPUT_BG, fg=FG_PRIMARY, selectbackground=accent, selectforeground="#05130D", relief="flat")
+                listbox.pack(fill="x", pady=(0, 8))
+
+                filtered_apps: list[dict[str, str]] = []
+
+                def _refresh_list(*_args: object) -> None:
+                    q = search_v.get().strip().lower()
+                    filtered_apps.clear()
+                    listbox.delete(0, tk.END)
+                    for item in state["apps"]:
+                        if q and q not in item["appName"].lower():
+                            continue
+                        filtered_apps.append(item)
+                        listbox.insert(tk.END, item["appName"])
+
+                def _on_select(_event: object = None) -> None:
+                    sel = listbox.curselection()
+                    if sel and 0 <= sel[0] < len(filtered_apps):
+                        chosen = filtered_apps[sel[0]]
+                        state["selected_app"] = chosen
+                        if not title_v.get().strip():
+                            title_v.set(chosen["appName"])
+
+                def _browse_exe() -> None:
+                    picked = filedialog.askopenfilename(
+                        title="Select Windows Application (.exe / .lnk)",
+                        filetypes=[("Applications", "*.exe *.lnk"), ("All files", "*.*")],
+                    )
+                    if picked:
+                        chosen = {"appName": Path(picked).stem, "appTarget": picked}
+                        state["apps"].insert(0, chosen)
+                        state["selected_app"] = chosen
+                        title_v.set(chosen["appName"])
+                        _refresh_list()
+                        listbox.selection_set(0)
+
+                tk.Button(top_s, text="Browse .exe", command=_browse_exe, bg=CARD_BG, fg=FG_PRIMARY, relief="flat", padx=10, pady=5).pack(side="left")
+                search_v.trace_add("write", _refresh_list)
+                listbox.bind("<<ListboxSelect>>", _on_select)
+                _refresh_list()
+
+                tk.Label(container, text="Trigger Name:", bg=SIDEBAR_BG, fg=FG_MUTED, font=("Segoe UI", 8, "bold")).pack(anchor="w")
+                tk.Entry(container, textvariable=title_v, bg=INPUT_BG, fg=FG_PRIMARY, relief="flat").pack(fill="x", ipady=4, pady=(2, 6))
+                tk.Label(container, text="Voice Keyword (optional, e.g. 'open vscode'):", bg=SIDEBAR_BG, fg=FG_MUTED, font=("Segoe UI", 8, "bold")).pack(anchor="w")
+                tk.Entry(container, textvariable=phrase_v, bg=INPUT_BG, fg=FG_PRIMARY, relief="flat").pack(fill="x", ipady=4, pady=(2, 6))
+
+                act_row = tk.Frame(container, bg=SIDEBAR_BG)
+                act_row.pack(fill="x", pady=(2, 8))
+                for a_val, a_lbl in [
+                    ("OPEN_NOW", "Launch App"),
+                    ("OPEN_WITH_ALARM", "Launch + Alarm"),
+                    ("VOICE_ANNOUNCE", "Launch + Speak"),
+                ]:
+                    tk.Radiobutton(
+                        act_row,
+                        text=a_lbl,
+                        variable=action_v,
+                        value=a_val,
+                        bg=SIDEBAR_BG,
+                        fg=FG_PRIMARY,
+                        selectcolor=INPUT_BG,
+                    ).pack(side="left", padx=(0, 10))
+
+                def _save_app() -> None:
+                    app = state.get("selected_app")
+                    if not app:
+                        messagebox.showwarning("Select App", "Pick an app from the list or browse an .exe first.")
+                        return
+                    try:
+                        self.triggers_store.add_app_trigger(
+                            user_id=profile.user_id,
+                            title=title_v.get() or app["appName"],
+                            app_name=app["appName"],
+                            app_target=app["appTarget"],
+                            action_mode=action_v.get(),
+                            trigger_phrase=phrase_v.get(),
+                        )
+                        modal.destroy()
+                        self._render()
+                    except Exception as exc:
+                        messagebox.showerror("Save Trigger", str(exc))
+
+                b_row = tk.Frame(container, bg=SIDEBAR_BG)
+                b_row.pack(fill="x", pady=(6, 0))
+                tk.Button(b_row, text="<- Back", command=lambda: (state.update({"mode": "CHOOSE"}), _render_modal()), bg=CARD_BG, fg=FG_PRIMARY, relief="flat", padx=12, pady=6).pack(side="left")
+                tk.Button(b_row, text="Save App Trigger", command=_save_app, bg=ACCENT_BLUE, fg="#082F49", relief="flat", font=("Segoe UI", 9, "bold"), padx=14, pady=6).pack(side="right")
+
+        _render_modal()
 
     def run(self) -> None:
         self._render()

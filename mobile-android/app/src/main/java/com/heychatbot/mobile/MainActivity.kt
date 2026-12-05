@@ -120,7 +120,10 @@ import com.heychatbot.mobile.security.AuthRepository
 import com.heychatbot.mobile.security.MobileUserSession
 import com.heychatbot.mobile.security.SecureVault
 import com.heychatbot.mobile.security.UserAlarmPreferences
+import com.heychatbot.mobile.storage.AppTriggersStore
 import com.heychatbot.mobile.storage.DiscussionsStore
+import com.heychatbot.mobile.storage.InstalledAppInfo
+import com.heychatbot.mobile.storage.LocalTrigger
 import com.heychatbot.mobile.ui.ChartsAndDiscussionsTab
 import com.heychatbot.mobile.voice.VoiceCallManager
 import kotlinx.coroutines.Dispatchers
@@ -666,6 +669,13 @@ private fun AuthenticatedDrawerWorkspace(
     val alerts = remember { mutableStateListOf<TriageAlert>() }
     val meetings = remember { mutableStateListOf<CalendarMeeting>() }
     val discussionsStore = remember(context) { DiscussionsStore(context) }
+    val triggersStore = remember(context) { AppTriggersStore(context) }
+    val savedTriggers = remember(session.userId) {
+        mutableStateListOf<LocalTrigger>().apply {
+            addAll(triggersStore.listTriggers(session.userId))
+        }
+    }
+    var showAddTriggerPopup by remember { mutableStateOf(false) }
     val chatFeed = remember(session.userId) {
         val list = mutableStateListOf<ChatEntry>()
         val existingThread = discussionsStore.getOrCreateChatThread(session.userId)
@@ -767,6 +777,12 @@ private fun AuthenticatedDrawerWorkspace(
                 "profile" -> 4
                 else -> 1
             }
+            "run_trigger" -> {
+                val matched = savedTriggers.firstOrNull { it.triggerId == act.target }
+                if (matched != null) {
+                    triggersStore.executeTrigger(matched) { msg -> voiceCallRef?.speakReply(msg) }
+                }
+            }
         }
     }
 
@@ -778,6 +794,9 @@ private fun AuthenticatedDrawerWorkspace(
         chatFeed.add(ChatEntry(isUser = true, text = prompt))
         assistantBusy = true
         scope.launch {
+            val localMatch = withContext(Dispatchers.IO) {
+                triggersStore.findMatchingTrigger(session.userId, prompt)
+            }
             val localCtx = withContext(Dispatchers.IO) {
                 discussionsStore.buildLocalContextSummary(session.userId)
             }
@@ -793,6 +812,9 @@ private fun AuthenticatedDrawerWorkspace(
             }
             assistantBusy = false
             val finalActions = buildList {
+                if (localMatch != null) {
+                    add(AssistantAction("run_trigger", "Run: ${localMatch.title}", localMatch.triggerId))
+                }
                 addAll(result.actions)
                 if (triggeredTitle != null && none { it.type == "open_tab" }) {
                     add(AssistantAction("open_tab", "Saved Locally: View Charts", "charts"))
@@ -807,6 +829,9 @@ private fun AuthenticatedDrawerWorkspace(
             )
             if (speakResponse) {
                 voiceCallRef?.speakReply(result.reply)
+            }
+            if (localMatch != null && (prompt.lowercase().startsWith("open ") || prompt.lowercase().contains("trigger") || prompt.lowercase().contains("launch"))) {
+                triggersStore.executeTrigger(localMatch) { msg -> voiceCallRef?.speakReply(msg) }
             }
             result.actions.firstOrNull {
                 it.type in setOf("schedule_test_alarm", "start_orb", "open_tab")
@@ -1129,6 +1154,16 @@ private fun AuthenticatedDrawerWorkspace(
                             askServerAssistant(q)
                         },
                         onLaunchTrustedUrl = onLaunchTrustedUrl,
+                        triggers = savedTriggers,
+                        onOpenAddTrigger = { showAddTriggerPopup = true },
+                        onRunTrigger = { trig ->
+                            triggersStore.executeTrigger(trig) { msg -> voiceCallRef?.speakReply(msg) }
+                        },
+                        onDeleteTrigger = { trigId ->
+                            triggersStore.deleteTrigger(session.userId, trigId)
+                            savedTriggers.clear()
+                            savedTriggers.addAll(triggersStore.listTriggers(session.userId))
+                        },
                     )
 
                     1 -> AssistantTab(
@@ -1201,6 +1236,20 @@ private fun AuthenticatedDrawerWorkspace(
             }
         }
     }
+
+    if (showAddTriggerPopup) {
+        AddTriggerPopupDialog(
+            userId = session.userId,
+            primaryAccent = primaryAccent,
+            triggersStore = triggersStore,
+            onDismiss = { showAddTriggerPopup = false },
+            onSaved = {
+                savedTriggers.clear()
+                savedTriggers.addAll(triggersStore.listTriggers(session.userId))
+                showAddTriggerPopup = false
+            },
+        )
+    }
 }
 
 @Composable
@@ -1266,6 +1315,10 @@ private fun DashboardTab(
     onOpenAssistant: () -> Unit,
     onQuickAsk: (String) -> Unit,
     onLaunchTrustedUrl: (String) -> Unit,
+    triggers: List<LocalTrigger>,
+    onOpenAddTrigger: () -> Unit,
+    onRunTrigger: (LocalTrigger) -> Unit,
+    onDeleteTrigger: (String) -> Unit,
 ) {
     var quickPrompt by remember { mutableStateOf("") }
     val hasServer = vault.getHttpApiUrl().isNotBlank() || vault.getWsUrl().isNotBlank()
@@ -1306,7 +1359,7 @@ private fun DashboardTab(
                     modifier = Modifier.weight(1f),
                 ) {
                     Text(
-                        if (hasServer) "Connect Server" else "Setup Server",
+                        "Connect Server",
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1336,6 +1389,69 @@ private fun DashboardTab(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+        }
+        item {
+            OutlinedButton(
+                onClick = onOpenAddTrigger,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, primaryAccent),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    "+ Add Trigger (Link or App Triggering System)",
+                    color = primaryAccent,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (triggers.isNotEmpty()) {
+            item { Text("My Local Triggers (${triggers.size})", style = MaterialTheme.typography.titleMedium) }
+            items(triggers) { trig ->
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF0F172A)),
+                    border = BorderStroke(1.dp, primaryAccent.copy(alpha = 0.45f)),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                            Text(
+                                "${if (trig.kind == "APP") "App Trigger" else "Link Trigger"} • ${trig.title}",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                if (trig.kind == "APP") {
+                                    "${trig.appName} (${trig.actionMode})"
+                                } else {
+                                    trig.targetUrl
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFF94A3B8),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Button(
+                                onClick = { onRunTrigger(trig) },
+                                colors = ButtonDefaults.buttonColors(containerColor = primaryAccent),
+                                shape = RoundedCornerShape(8.dp),
+                            ) { Text("Trigger") }
+                            OutlinedButton(
+                                onClick = { onDeleteTrigger(trig.triggerId) },
+                                shape = RoundedCornerShape(8.dp),
+                            ) { Text("Del") }
+                        }
+                    }
+                }
             }
         }
         item {
@@ -1429,6 +1545,252 @@ private fun DashboardTab(
             }
         }
     }
+}
+
+@Composable
+private fun AddTriggerPopupDialog(
+    userId: String,
+    primaryAccent: Color,
+    triggersStore: AppTriggersStore,
+    onDismiss: () -> Unit,
+    onSaved: () -> Unit,
+) {
+    val context = LocalContext.current
+    var stepMode by remember { mutableStateOf("CHOOSE") }
+    var title by remember { mutableStateOf("") }
+    var urlInput by remember { mutableStateOf("https://meet.google.com") }
+    var searchApp by remember { mutableStateOf("") }
+    var selectedApp by remember { mutableStateOf<InstalledAppInfo?>(null) }
+    var actionMode by remember { mutableStateOf("OPEN_NOW") }
+    var triggerPhrase by remember { mutableStateOf("") }
+    var errText by remember { mutableStateOf<String?>(null) }
+    var installedApps by remember { mutableStateOf<List<InstalledAppInfo>>(emptyList()) }
+
+    LaunchedEffect(stepMode) {
+        if (stepMode == "APP" && installedApps.isEmpty()) {
+            installedApps = withContext(Dispatchers.IO) {
+                AppTriggersStore.loadInstalledLaunchableApps(context)
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF0F172A),
+        title = {
+            Text(
+                when (stepMode) {
+                    "LINK" -> "Option 1: Continue with a Link"
+                    "APP" -> "Option 2: App Triggering System"
+                    else -> "Choose Trigger Option"
+                },
+                fontWeight = FontWeight.Bold,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (errText != null) {
+                    Text(errText!!, color = Color(0xFFF87171), style = MaterialTheme.typography.bodySmall)
+                }
+                when (stepMode) {
+                    "CHOOSE" -> {
+                        Text(
+                            "Select how you want to set up this trigger:",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFF94A3B8),
+                        )
+                        Card(
+                            modifier = Modifier.fillMaxWidth().clickable { stepMode = "LINK" },
+                            shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(containerColor = Color(0xFF162033)),
+                            border = BorderStroke(1.dp, primaryAccent),
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp)) {
+                                Text("1. Continue with any Link", fontWeight = FontWeight.Bold, color = primaryAccent)
+                                Text(
+                                    "Enter a Google Meet, Zoom, Teams, coding, or HTTPS link to open or schedule.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color(0xFFCBD5E1),
+                                )
+                            }
+                        }
+                        Card(
+                            modifier = Modifier.fillMaxWidth().clickable { stepMode = "APP" },
+                            shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(containerColor = Color(0xFF162033)),
+                            border = BorderStroke(1.dp, Color(0xFF38BDF8)),
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp)) {
+                                Text("2. App Triggering System", fontWeight = FontWeight.Bold, color = Color(0xFF38BDF8))
+                                Text(
+                                    "Browse installed apps on your phone, select one app, and choose what action to run.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color(0xFFCBD5E1),
+                                )
+                            }
+                        }
+                    }
+
+                    "LINK" -> {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val presets = listOf(
+                                "Google Meet" to "https://meet.google.com",
+                                "Zoom" to "https://zoom.us",
+                                "Gmail" to "https://mail.google.com/mail/u/0/#inbox",
+                                "Calendar" to "https://calendar.google.com",
+                                "LeetCode" to "https://leetcode.com",
+                            )
+                            items(presets) { (lbl, link) ->
+                                FilterChip(
+                                    selected = urlInput == link,
+                                    onClick = {
+                                        urlInput = link
+                                        if (title.isBlank()) title = lbl
+                                    },
+                                    label = { Text(lbl, maxLines = 1) },
+                                )
+                            }
+                        }
+                        OutlinedTextField(
+                            value = title,
+                            onValueChange = { title = it },
+                            label = { Text("Trigger Name (e.g. Placement Meet)") },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = urlInput,
+                            onValueChange = { urlInput = it },
+                            label = { Text("HTTPS Link (https://...)") },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(
+                                listOf(
+                                    "OPEN_NOW" to "Open Link",
+                                    "OPEN_WITH_ALARM" to "Open + 5s Alarm",
+                                    "VOICE_ANNOUNCE" to "Open + Voice",
+                                )
+                            ) { (mode, lbl) ->
+                                FilterChip(
+                                    selected = actionMode == mode,
+                                    onClick = { actionMode = mode },
+                                    label = { Text(lbl, maxLines = 1) },
+                                )
+                            }
+                        }
+                    }
+
+                    "APP" -> {
+                        OutlinedTextField(
+                            value = searchApp,
+                            onValueChange = { searchApp = it },
+                            label = { Text("Search installed apps") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        val filtered = installedApps.filter {
+                            searchApp.isBlank() ||
+                                it.appName.contains(searchApp, ignoreCase = true) ||
+                                it.packageName.contains(searchApp, ignoreCase = true)
+                        }
+                        LazyColumn(
+                            modifier = Modifier.fillMaxWidth().height(170.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            items(filtered) { app ->
+                                val isSel = selectedApp?.packageName == app.packageName
+                                Card(
+                                    modifier = Modifier.fillMaxWidth().clickable {
+                                        selectedApp = app
+                                        if (title.isBlank()) title = app.appName
+                                    },
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = if (isSel) primaryAccent.copy(alpha = 0.22f) else Color(0xFF162033)
+                                    ),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isSel) primaryAccent else Color(0xFF263449),
+                                    ),
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp)) {
+                                        Text(app.appName, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(app.packageName, style = MaterialTheme.typography.labelSmall, color = Color(0xFF94A3B8), maxLines = 1)
+                                    }
+                                }
+                            }
+                        }
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(
+                                listOf(
+                                    "OPEN_NOW" to "Launch App",
+                                    "OPEN_WITH_ALARM" to "Launch + 5s Alarm",
+                                    "VOICE_ANNOUNCE" to "Launch + Speak",
+                                )
+                            ) { (mode, lbl) ->
+                                FilterChip(
+                                    selected = actionMode == mode,
+                                    onClick = { actionMode = mode },
+                                    label = { Text(lbl, maxLines = 1) },
+                                )
+                            }
+                        }
+                        OutlinedTextField(
+                            value = triggerPhrase,
+                            onValueChange = { triggerPhrase = it },
+                            label = { Text("Voice Trigger Keyword (optional)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (stepMode == "LINK" || stepMode == "APP") {
+                Button(
+                    onClick = {
+                        runCatching {
+                            if (stepMode == "LINK") {
+                                triggersStore.addLinkTrigger(
+                                    userId = userId,
+                                    title = title,
+                                    url = urlInput,
+                                    actionMode = actionMode,
+                                    triggerPhrase = triggerPhrase,
+                                )
+                            } else {
+                                val app = selectedApp ?: error("Tap an app from the list first")
+                                triggersStore.addAppTrigger(
+                                    userId = userId,
+                                    title = title,
+                                    appName = app.appName,
+                                    packageName = app.packageName,
+                                    actionMode = actionMode,
+                                    triggerPhrase = triggerPhrase,
+                                )
+                            }
+                        }.onSuccess {
+                            onSaved()
+                        }.onFailure { err ->
+                            errText = err.message
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = primaryAccent),
+                ) { Text("Save Trigger") }
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (stepMode != "CHOOSE") {
+                    OutlinedButton(onClick = {
+                        errText = null
+                        stepMode = "CHOOSE"
+                    }) { Text("Back") }
+                }
+                OutlinedButton(onClick = onDismiss) { Text("Cancel") }
+            }
+        },
+    )
 }
 
 @Composable
@@ -1658,6 +2020,20 @@ private fun ProfilesAndAlarmsTab(
                 }
             }
         }
+    }
+
+    if (showAddTriggerPopup) {
+        AddTriggerPopupDialog(
+            userId = session.userId,
+            primaryAccent = primaryAccent,
+            triggersStore = triggersStore,
+            onDismiss = { showAddTriggerPopup = false },
+            onSaved = {
+                savedTriggers.clear()
+                savedTriggers.addAll(triggersStore.listTriggers(session.userId))
+                showAddTriggerPopup = false
+            },
+        )
     }
 }
 
