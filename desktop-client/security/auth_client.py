@@ -579,9 +579,12 @@ class AuthClient:
             updated.avatar_path = profile.avatar_path
             self._upsert_local_profile(updated, None, preserve_password=True)
             return updated
-        except ValueError:
-            self.logout()
-            return None
+        except ValueError as exc:
+            msg = str(exc).lower()
+            if "unauthorized" in msg or "forbidden" in msg or "invalid" in msg or "expired" in msg:
+                self.logout()
+                return None
+            return profile
         except Exception:
             return profile
 

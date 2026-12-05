@@ -332,7 +332,7 @@ class AuthRepository(private val vault: SecureVault) {
             .build()
         return runCatching {
             httpClient.newCall(req).execute().use { resp ->
-                if (resp.code == 401 || resp.code == 403 || resp.code == 404) {
+                if (resp.code == 401 || resp.code == 403) {
                     vault.logoutSession()
                     return false
                 }

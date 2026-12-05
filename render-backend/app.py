@@ -284,7 +284,12 @@ def _verify_and_login_google_id_token(
         }
         store.upsert_user(user_item)
 
-    token = issue_signed_token(user_id=user_item["userId"], email=email)
+    token = issue_signed_token(
+        user_id=user_item["userId"],
+        email=email,
+        display_name=user_item.get("displayName", ""),
+        auth_provider=user_item.get("authProvider", "google"),
+    )
     return user_item, token
 
 
@@ -788,7 +793,12 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             "updatedAt": now,
         }
         store.upsert_user(item)
-        token = issue_signed_token(user_id=user_id, email=email)
+        token = issue_signed_token(
+            user_id=user_id,
+            email=email,
+            display_name=display_name,
+            auth_provider="password",
+        )
         return {"sessionToken": token, "profile": _sanitize_profile(item)}
 
     @app.post("/auth/login")
@@ -801,7 +811,12 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         user_item = store.lookup_user(identifier)
         if not user_item or not user_item.get("passwordHash") or not verify_password(password, str(user_item["passwordHash"])):
             raise HTTPException(status_code=401, detail="Invalid credentials")
-        token = issue_signed_token(user_id=user_item["userId"], email=user_item["email"])
+        token = issue_signed_token(
+            user_id=user_item["userId"],
+            email=user_item["email"],
+            display_name=user_item.get("displayName", ""),
+            auth_provider=user_item.get("authProvider", "password"),
+        )
         return {"sessionToken": token, "profile": _sanitize_profile(user_item)}
 
     @app.post("/auth/google")
@@ -1297,8 +1312,31 @@ def _require_bearer_claims(request: Request) -> dict[str, Any]:
 
 def _require_session_user(request: Request, store: RenderStateStore) -> dict[str, Any]:
     claims = _require_bearer_claims(request)
-    user_item = store.get_user_by_id(str(claims["sub"]))
+    uid = str(claims["sub"])
+    user_item = store.get_user_by_id(uid)
     if not user_item:
+        signed_email = str(claims.get("email") or "").strip().lower()
+        if signed_email:
+            now = int(time.time())
+            existing_by_email = store.get_user_by_email(signed_email)
+            if existing_by_email:
+                return existing_by_email
+            rehydrated = {
+                "userId": uid,
+                "email": signed_email,
+                "displayName": str(claims.get("name") or uid)[:60],
+                "passwordHash": None,
+                "authProvider": str(claims.get("provider") or "password"),
+                "activeProfile": "Internship & Placement",
+                "alarmLeadMinutes": 1,
+                "autoOpenMeetingLink": True,
+                "accentColorHex": "#10B981",
+                "mailCalendarMode": "permissions",
+                "createdAt": now,
+                "updatedAt": now,
+            }
+            store.upsert_user(rehydrated)
+            return rehydrated
         raise HTTPException(status_code=404, detail="Profile not found")
     return user_item
 

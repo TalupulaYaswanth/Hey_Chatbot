@@ -941,14 +941,17 @@ private fun AuthenticatedDrawerWorkspace(
         }
     }
 
-    LaunchedEffect(session.userId, overlayGranted) {
+    LaunchedEffect(overlayGranted, emergencyMuted) {
+        if (overlayGranted && !emergencyMuted) {
+            onStartFloatingOrb()
+        }
+    }
+
+    LaunchedEffect(session.userId) {
         val valid = withContext(Dispatchers.IO) { authRepo.verifySessionWithServer() }
         if (!valid) {
             onLoggedOut()
             return@LaunchedEffect
-        }
-        if (overlayGranted && !emergencyMuted) {
-            onStartFloatingOrb()
         }
         if (!vault.hasPromptedLaunchPermissions()) {
             vault.markLaunchPermissionsPrompted()

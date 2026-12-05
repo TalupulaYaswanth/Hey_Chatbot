@@ -454,6 +454,17 @@ class TestRenderBackend(unittest.TestCase):
             self.assertIsNotNone(toks)
             self.assertEqual(toks["refresh_token"], "1//test-refresh-token")
 
+    def test_signed_session_survives_ephemeral_db_restart(self) -> None:
+        token = self._signup_token("app_stay_logged")
+        with self.app.state.store._connect() as conn:
+            conn.execute("DELETE FROM users WHERE user_id = ?", ("app_stay_logged",))
+        self.assertIsNone(self.app.state.store.get_user_by_id("app_stay_logged"))
+
+        prof = self.client.get("/auth/profile", headers={"Authorization": f"Bearer {token}"})
+        self.assertEqual(prof.status_code, 200)
+        self.assertEqual(prof.json()["profile"]["email"], "app_stay_logged@example.com")
+        self.assertIsNotNone(self.app.state.store.get_user_by_id("app_stay_logged"))
+
 
 if __name__ == "__main__":
     unittest.main()

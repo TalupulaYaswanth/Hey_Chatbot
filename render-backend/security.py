@@ -13,7 +13,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 _PBKDF2_ITERATIONS = 300_000
-_SESSION_TTL_SECONDS = 86_400
+_SESSION_TTL_SECONDS = 30 * 86_400
 _MAX_CLOCK_SKEW_SECONDS = 60
 
 _ALLOWED_MEETING_HOSTS = (
@@ -256,11 +256,21 @@ def _b64url_decode(segment: str) -> bytes:
     return base64.urlsafe_b64decode(segment + "=" * (-len(segment) % 4))
 
 
-def issue_signed_token(user_id: str, email: str = "", ttl_seconds: int = _SESSION_TTL_SECONDS) -> str:
+def issue_signed_token(
+    user_id: str,
+    email: str = "",
+    display_name: str = "",
+    auth_provider: str = "",
+    ttl_seconds: int = _SESSION_TTL_SECONDS,
+) -> str:
     now = int(time.time())
     claims: dict[str, Any] = {"sub": user_id, "iat": now, "exp": now + ttl_seconds}
     if email:
         claims["email"] = email
+    if display_name:
+        claims["name"] = display_name[:60]
+    if auth_provider:
+        claims["provider"] = auth_provider[:24]
     payload_b64 = _b64url_encode(
         json.dumps(claims, separators=(",", ":"), sort_keys=True).encode("utf-8")
     )
