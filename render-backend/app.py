@@ -758,6 +758,22 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="app.js not found")
         return FileResponse(js_file, media_type="application/javascript")
 
+    @app.get("/motion.js")
+    async def frontend_motion_js() -> Response:
+        js_file = docs_dir / "motion.js"
+        if not js_file.is_file():
+            raise HTTPException(status_code=404, detail="motion.js not found")
+        return FileResponse(js_file, media_type="application/javascript")
+
+    @app.get("/assets/{asset_name}")
+    async def frontend_asset(asset_name: str) -> Response:
+        if "/" in asset_name or "\\" in asset_name or ".." in asset_name:
+            raise HTTPException(status_code=400, detail="Invalid asset name")
+        asset_file = (docs_dir / "assets" / asset_name).resolve()
+        if not str(asset_file).startswith(str((docs_dir / "assets").resolve())) or not asset_file.is_file():
+            raise HTTPException(status_code=404, detail="Asset not found")
+        return FileResponse(asset_file)
+
     @app.post("/auth/signup", status_code=201)
     async def signup(request: Request, body: dict[str, Any]) -> dict[str, Any]:
         _enforce_rate_limit(request, "signup", limit=15, window_secs=300)

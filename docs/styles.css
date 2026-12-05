@@ -50,6 +50,11 @@ html {
   scroll-behavior: smooth;
 }
 
+section[id],
+div[id] {
+  scroll-margin-top: 84px;
+}
+
 body {
   margin: 0;
   font-family: "Inter", system-ui, -apple-system, sans-serif;
@@ -403,6 +408,66 @@ code {
   flex-wrap: wrap;
   font-size: 0.84rem;
   color: var(--ink-subtle);
+}
+
+.compact-head {
+  margin-bottom: 24px;
+}
+
+.product-matrix {
+  margin-top: 24px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.prop-card h3 {
+  margin: 0 0 8px;
+  font-size: 1.2rem;
+}
+
+.prop-list {
+  list-style: none;
+  margin: 14px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.prop-list li {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 0.81rem;
+}
+
+.prop-list li span {
+  color: var(--ink-subtle);
+  flex-shrink: 0;
+}
+
+.prop-list li strong {
+  color: var(--ink);
+  text-align: right;
+  font-weight: 600;
+  word-break: break-word;
+}
+
+.compact-props {
+  margin-top: 8px;
+}
+
+.cloud-grid {
+  display: grid;
+  grid-template-columns: 1.15fr 0.85fr;
+  gap: 18px;
+  align-items: stretch;
 }
 
 /* Antigravity IDE Showcase Window */
@@ -1220,11 +1285,11 @@ input:focus, select:focus, textarea:focus {
   display: none !important;
 }
 
-/* Scroll Reveal Motion */
+/* Scroll Reveal Motion (always visible by default so anchor jumps and script fallbacks never hide content) */
 .reveal-up {
-  opacity: 0;
-  transform: translateY(20px);
-  transition: opacity 0.6s cubic-bezier(0.22, 1, 0.36, 1), transform 0.6s cubic-bezier(0.22, 1, 0.36, 1);
+  opacity: 1;
+  transform: none;
+  transition: opacity 0.45s ease, transform 0.45s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .reveal-up.is-visible {
@@ -1255,15 +1320,23 @@ input:focus, select:focus, textarea:focus {
   .ide-body,
   .vision-grid,
   .studio-grid,
-  .inline-fields {
+  .inline-fields,
+  .product-matrix,
+  .cloud-grid {
     grid-template-columns: 1fr;
   }
   .span-6,
   .span-4 {
     grid-column: span 12;
   }
+  .topbar-inner {
+    gap: 10px;
+  }
   .nav-links {
-    display: none;
+    order: 3;
+    width: 100%;
+    justify-content: center;
+    gap: 14px;
   }
 }
 
