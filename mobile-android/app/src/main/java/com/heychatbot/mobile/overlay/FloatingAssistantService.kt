@@ -86,6 +86,8 @@ class FloatingAssistantService : Service() {
             return START_NOT_STICKY
         }
 
+        val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
         ephemeralToken = intent?.getStringExtra(EXTRA_GEMINI_TOKEN) ?: ephemeralToken
         val vault = SecureVault(this)
         backendHttpUrl = intent?.getStringExtra(EXTRA_BACKEND_URL) ?: vault.getHttpApiUrl() ?: backendHttpUrl
@@ -103,7 +105,11 @@ class FloatingAssistantService : Service() {
         }
 
         val hasProjection = resultCode == Activity.RESULT_OK && projectionData != null
-        startForegroundNotification(hasProjection)
+        if (!hasMic && !hasProjection && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        startForegroundNotification(hasProjection, hasMic)
 
         if (hasProjection && mediaProjection == null) {
             val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
@@ -113,10 +119,14 @@ class FloatingAssistantService : Service() {
         if (rootOverlayView == null) {
             attachFloatingOrb()
         }
+        isRunning = true
+        if (hasMic && vault.getPreferences().autoWakeListen && voiceCallManager?.isCallActive != true) {
+            ensureVoiceSpeaker().startCall(wakeOnly = true)
+        }
         return START_STICKY
     }
 
-    private fun startForegroundNotification(withMediaProjection: Boolean) {
+    private fun startForegroundNotification(withMediaProjection: Boolean, withMicrophone: Boolean) {
         val mgr = getSystemService(NotificationManager::class.java)
         val channel = NotificationChannel(
             CHANNEL_ID,
@@ -128,18 +138,19 @@ class FloatingAssistantService : Service() {
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle("Hey Chatbot Floating Orb")
-            .setContentText("Tap the floating orb to ask about the current screen or links")
+            .setContentText("Listening for your wake phrase across apps — tap orb to ask or guide")
             .setOngoing(true)
             .build()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val fgsType = if (withMediaProjection) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            var fgsType = 0
+            if (withMicrophone) fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            if (withMediaProjection) fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            if (fgsType != 0) {
+                startForeground(NOTIFICATION_ID, notification, fgsType)
             } else {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                startForeground(NOTIFICATION_ID, notification)
             }
-            startForeground(NOTIFICATION_ID, notification, fgsType)
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && withMediaProjection) {
             startForeground(
                 NOTIFICATION_ID,
@@ -629,6 +640,7 @@ class FloatingAssistantService : Service() {
     }
 
     override fun onDestroy() {
+        isRunning = false
         voiceCallManager?.destroy()
         rootOverlayView?.let { runCatching { windowManager.removeView(it) } }
         mediaProjection?.stop()
@@ -637,6 +649,9 @@ class FloatingAssistantService : Service() {
     }
 
     companion object {
+        @Volatile
+        var isRunning: Boolean = false
+            private set
         const val ACTION_STOP = "com.heychatbot.mobile.OVERLAY_STOP"
         const val EXTRA_PROJECTION_RESULT_CODE = "extra_proj_result_code"
         const val EXTRA_PROJECTION_DATA = "extra_proj_data"

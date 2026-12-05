@@ -897,8 +897,13 @@ private fun AuthenticatedDrawerWorkspace(
         onDispose { voiceCall.destroy() }
     }
 
-    LaunchedEffect(micGranted, emergencyMuted, prefs.autoWakeListen) {
-        if (micGranted && !emergencyMuted && prefs.autoWakeListen && !voiceCall.isCallActive) {
+    LaunchedEffect(micGranted, emergencyMuted, prefs.autoWakeListen, overlayGranted) {
+        val orbOwnsWake = overlayGranted && micGranted && !emergencyMuted && prefs.autoWakeListen
+        if (orbOwnsWake) {
+            if (voiceCall.isCallActive && voiceCall.isWakeOnlyMode) {
+                voiceCall.stopCall()
+            }
+        } else if (micGranted && !emergencyMuted && prefs.autoWakeListen && !voiceCall.isCallActive) {
             voiceCall.startCall(wakeOnly = true)
         } else if ((!prefs.autoWakeListen || emergencyMuted) && voiceCall.isCallActive && voiceCall.isWakeOnlyMode) {
             voiceCall.stopCall()
@@ -941,8 +946,8 @@ private fun AuthenticatedDrawerWorkspace(
         }
     }
 
-    LaunchedEffect(overlayGranted, emergencyMuted) {
-        if (overlayGranted && !emergencyMuted) {
+    LaunchedEffect(overlayGranted, micGranted, screenGrabGranted, emergencyMuted) {
+        if (overlayGranted && !emergencyMuted && (micGranted || screenGrabGranted)) {
             onStartFloatingOrb()
         }
     }

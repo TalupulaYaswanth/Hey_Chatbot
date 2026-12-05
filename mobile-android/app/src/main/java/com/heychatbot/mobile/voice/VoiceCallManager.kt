@@ -137,8 +137,13 @@ class VoiceCallManager(
 
         val variants = buildList {
             val cleanCustom = custom.lowercase().replace(Regex("[^a-z0-9\\s]"), " ").replace(Regex("\\s+"), " ").trim()
-            if (cleanCustom.isNotBlank()) add(cleanCustom)
+            if (cleanCustom.isNotBlank()) {
+                add(cleanCustom)
+                val joinedCustom = cleanCustom.replace(" ", "")
+                if (joinedCustom.length >= 4) add(joinedCustom)
+            }
             add("hey chatbot")
+            add("heychatbot")
             add("hey chat bot")
             add("a chatbot")
             add("hi chatbot")
