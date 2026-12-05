@@ -36,6 +36,7 @@ from security.vault import (
 
 DEFAULT_RENDER_HTTP_URL = "https://hey-chatbot-backend.onrender.com"
 DEFAULT_RENDER_WS_URL = "wss://hey-chatbot-backend.onrender.com/ws"
+OFFLINE_GUIDE_MESSAGE = "Connect your network. I'm offline, so I am not able to tell you right now."
 
 DESKTOP_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_AUTH_DB = DESKTOP_ROOT / "data" / "local_accounts.db"
@@ -635,11 +636,48 @@ class AuthClient:
                 {"prompt": clean_prompt, "localContext": local_context[:2000]},
                 bearer_token=token,
             )
+        except RuntimeError:
+            return {
+                "offline": True,
+                "reply": OFFLINE_GUIDE_MESSAGE,
+                "actions": [],
+                "source": "offline",
+            }
         except Exception:
             return {
                 "reply": "Hey Chatbot prepared local triggers on your laptop (saved locally).",
                 "actions": [{"type": "save_discussion", "label": "Save Note Locally", "target": clean_prompt[:120]}],
                 "source": "fallback-local",
+            }
+
+    def analyze_screen_guidance(self, image_b64: str, question: str) -> dict[str, Any]:
+        """Send an in-memory screen capture to Render AI to get spoken step-by-step guidance."""
+        base = self._http_base_url()
+        token = self.vault.get_secret(KEY_SESSION_TOKEN) or ""
+        if not base or not token or token.startswith("local."):
+            return {
+                "offline": True,
+                "summary": "Please sign in with your account password or Google Sign-In to enable screen guidance.",
+                "trustedLinks": [],
+            }
+        try:
+            return self._http_json(
+                "POST",
+                "/ai/analyze-screen",
+                {"imageBase64": image_b64, "question": question},
+                bearer_token=token,
+            )
+        except RuntimeError:
+            return {
+                "offline": True,
+                "summary": OFFLINE_GUIDE_MESSAGE,
+                "trustedLinks": [],
+            }
+        except Exception as exc:
+            return {
+                "offline": False,
+                "summary": f"Unable to observe screen right now: {exc}",
+                "trustedLinks": [],
             }
 
     def _upsert_local_profile(

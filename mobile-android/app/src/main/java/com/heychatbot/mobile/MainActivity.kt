@@ -116,6 +116,7 @@ import com.heychatbot.mobile.network.AwsWebSocketClient
 import com.heychatbot.mobile.network.CalendarMeeting
 import com.heychatbot.mobile.network.TriageAlert
 import com.heychatbot.mobile.overlay.FloatingAssistantService
+import com.heychatbot.mobile.overlay.ScreenGrabAnalyzer
 import com.heychatbot.mobile.security.AuthRepository
 import com.heychatbot.mobile.security.MobileUserSession
 import com.heychatbot.mobile.security.SecureVault
@@ -807,8 +808,16 @@ private fun AuthenticatedDrawerWorkspace(
             val result = withContext(Dispatchers.IO) {
                 AwsWebSocketClient({}, {}, {}, {}).sendAiChat(httpBase, authTok, prompt, localCtx)
             }
+            val replyText = if (
+                result.error != null &&
+                (result.reply.contains("Could not reach", ignoreCase = true) || result.reply.contains("network", ignoreCase = true))
+            ) {
+                ScreenGrabAnalyzer.OFFLINE_MESSAGE
+            } else {
+                result.reply
+            }
             val triggeredTitle = withContext(Dispatchers.IO) {
-                persistChatAndCreateLocalTrigger(prompt, result.reply, result.actions)
+                persistChatAndCreateLocalTrigger(prompt, replyText, result.actions)
             }
             assistantBusy = false
             val finalActions = buildList {
@@ -823,12 +832,12 @@ private fun AuthenticatedDrawerWorkspace(
             chatFeed.add(
                 ChatEntry(
                     isUser = false,
-                    text = result.reply,
+                    text = replyText,
                     actions = finalActions,
                 )
             )
-            if (speakResponse) {
-                voiceCallRef?.speakReply(result.reply)
+            if (speakResponse || replyText == ScreenGrabAnalyzer.OFFLINE_MESSAGE) {
+                voiceCallRef?.speakReply(replyText)
             }
             if (localMatch != null && (prompt.lowercase().startsWith("open ") || prompt.lowercase().contains("trigger") || prompt.lowercase().contains("launch"))) {
                 triggersStore.executeTrigger(localMatch) { msg -> voiceCallRef?.speakReply(msg) }
@@ -889,11 +898,14 @@ private fun AuthenticatedDrawerWorkspace(
         }
     }
 
-    LaunchedEffect(session.userId) {
+    LaunchedEffect(session.userId, overlayGranted) {
         val valid = withContext(Dispatchers.IO) { authRepo.verifySessionWithServer() }
         if (!valid) {
             onLoggedOut()
             return@LaunchedEffect
+        }
+        if (overlayGranted && !emergencyMuted) {
+            onStartFloatingOrb()
         }
         if (!vault.hasPromptedLaunchPermissions()) {
             vault.markLaunchPermissionsPrompted()

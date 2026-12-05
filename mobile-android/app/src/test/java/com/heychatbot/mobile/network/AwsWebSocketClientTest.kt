@@ -143,4 +143,10 @@ class AwsWebSocketClientTest {
         assertFalse(AppTriggersStore.isSafeHttpsTriggerUrl("https://192.168.1.10/login"))
         assertFalse(AppTriggersStore.isSafeHttpsTriggerUrl("https://localhost/test"))
     }
+
+    @Test
+    fun offlineScreenGuideMessageInstructsUserToConnectNetwork() {
+        assertTrue(ScreenGrabAnalyzer.OFFLINE_MESSAGE.contains("Connect your network", ignoreCase = true))
+        assertTrue(ScreenGrabAnalyzer.OFFLINE_MESSAGE.contains("not able to tell", ignoreCase = true))
+    }
 }

@@ -13,6 +13,7 @@ Features:
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 import threading
@@ -29,7 +30,7 @@ if str(DESKTOP_ROOT) not in sys.path:
     sys.path.insert(0, str(DESKTOP_ROOT))
 
 from actions.safe_tools import SafeToolContext, toggle_screen_mentor, validate_trusted_https_url  # noqa: E402
-from security.auth_client import AuthClient, UserProfile  # noqa: E402
+from security.auth_client import OFFLINE_GUIDE_MESSAGE, AuthClient, UserProfile  # noqa: E402
 from security.onboarding import KEY_LAUNCH_PERMISSIONS_PROMPTED  # noqa: E402
 from security.vault import KEY_USER_EMAIL, SecretVault  # noqa: E402
 from storage.discussions_store import DISCUSSION_CATEGORIES, DiscussionsStore  # noqa: E402
@@ -38,6 +39,7 @@ from ui.branding import render_circular_avatar, render_logo_image  # noqa: E402
 from ui.charts import draw_bar_chart, draw_donut_chart  # noqa: E402
 from voice.wake_word import WakeWordGate  # noqa: E402
 from voice.windows_speech import listen_once_speech, speak_text_async  # noqa: E402
+from watchers.screen_navigator import capture_screen_jpeg_b64  # noqa: E402
 
 BG_DARK = "#070B14"
 SIDEBAR_BG = "#0F172A"
@@ -59,7 +61,9 @@ THEME_SWATCHES: list[tuple[str, str]] = [
 
 
 class SiriGravityOverlay:
-    """Frameless floating Gravity/Siri-style AI pill for laptops."""
+    """Frameless circular floating Hey Chatbot logo orb anchored at screen corner & draggable anywhere."""
+
+    _TRANS_KEY = "#010203"
 
     def __init__(
         self,
@@ -69,6 +73,7 @@ class SiriGravityOverlay:
         on_kill_switch: Callable[[], None],
         on_open_studio: Callable[[], None],
         on_talk_trigger: Callable[[], None] | None = None,
+        on_guide_screen: Callable[[], None] | None = None,
     ) -> None:
         self.parent = parent
         self.gate = gate
@@ -76,10 +81,13 @@ class SiriGravityOverlay:
         self.on_kill_switch = on_kill_switch
         self.on_open_studio = on_open_studio
         self.on_talk_trigger = on_talk_trigger
+        self.on_guide_screen = on_guide_screen
         self.window: tk.Toplevel | None = None
+        self.menu_win: tk.Toplevel | None = None
         self.accent_hex = "#10B981"
         self._orb_photo: ImageTk.PhotoImage | None = None
-        self._status_var = tk.StringVar(value="Ready - Say Hey Chatbot")
+        self._status_var = tk.StringVar(value="Say Hey Chatbot or tap to Guide")
+        self._pos_path = DESKTOP_ROOT / "data" / "orb_pos.json"
 
     def set_accent(self, accent_hex: str) -> None:
         self.accent_hex = accent_hex
@@ -87,96 +95,129 @@ class SiriGravityOverlay:
             self.hide()
             self.show()
 
+    def _load_saved_pos(self, screen_w: int, screen_h: int, size: int) -> tuple[int, int]:
+        default_x = max(16, screen_w - size - 26)
+        default_y = max(40, screen_h - size - 78)
+        try:
+            if self._pos_path.is_file():
+                data = json.loads(self._pos_path.read_text(encoding="utf-8"))
+                x = max(0, min(screen_w - size, int(data.get("x", default_x))))
+                y = max(0, min(screen_h - size, int(data.get("y", default_y))))
+                return x, y
+        except Exception:
+            pass
+        return default_x, default_y
+
+    def _save_pos(self, x: int, y: int) -> None:
+        try:
+            self._pos_path.parent.mkdir(parents=True, exist_ok=True)
+            self._pos_path.write_text(json.dumps({"x": int(x), "y": int(y)}), encoding="utf-8")
+        except Exception:
+            pass
+
     def show(self) -> None:
         if self.window is not None and self.window.winfo_exists():
             self.window.deiconify()
             self.window.lift()
             return
 
+        size = 72
         win = tk.Toplevel(self.parent)
         win.overrideredirect(True)
         win.attributes("-topmost", True)
         try:
-            win.attributes("-alpha", 0.95)
+            win.attributes("-transparentcolor", self._TRANS_KEY)
+            win.configure(bg=self._TRANS_KEY)
+            canvas_bg = self._TRANS_KEY
         except tk.TclError:
-            pass
-        win.configure(bg=SIDEBAR_BG, highlightbackground=self.accent_hex, highlightthickness=2)
+            win.configure(bg=SIDEBAR_BG)
+            canvas_bg = SIDEBAR_BG
 
         screen_w = win.winfo_screenwidth()
         screen_h = win.winfo_screenheight()
-        width, height = 450, 64
-        win.geometry(f"{width}x{height}+{(screen_w - width) // 2}+{screen_h - 122}")
+        px, py = self._load_saved_pos(screen_w, screen_h, size)
+        win.geometry(f"{size}x{size}+{px}+{py}")
 
-        self._orb_photo = ImageTk.PhotoImage(render_logo_image(40, accent_hex=self.accent_hex))
-        row = tk.Frame(win, bg=SIDEBAR_BG, padx=12, pady=8)
-        row.pack(fill="both", expand=True)
+        self._orb_photo = ImageTk.PhotoImage(render_logo_image(64, accent_hex=self.accent_hex))
+        canvas = tk.Canvas(win, width=size, height=size, bg=canvas_bg, highlightthickness=0, cursor="hand2")
+        canvas.pack(fill="both", expand=True)
+        canvas.create_oval(2, 2, size - 2, size - 2, fill=SIDEBAR_BG, outline=self.accent_hex, width=3)
+        canvas.create_image(size // 2, size // 2, image=self._orb_photo)
 
-        orb = tk.Label(row, image=self._orb_photo, bg=SIDEBAR_BG, cursor="hand2")
-        orb.pack(side="left", padx=(0, 10))
-        orb.bind("<Button-1>", lambda _e: self.on_open_studio())
+        drag = {"x": 0, "y": 0, "moved": False}
 
-        status_lbl = tk.Label(
-            row,
-            textvariable=self._status_var,
-            font=("Segoe UI", 9, "bold"),
-            bg=SIDEBAR_BG,
-            fg=FG_PRIMARY,
-            anchor="w",
-        )
-        status_lbl.pack(side="left", fill="x", expand=True)
+        def _on_press(event: tk.Event) -> None:
+            drag["x"] = event.x
+            drag["y"] = event.y
+            drag["moved"] = False
 
-        tk.Button(
-            row,
-            text="Talk",
-            command=self._on_ptt,
-            bg=self.accent_hex,
-            fg="#05130D",
-            relief="flat",
-            font=("Segoe UI", 8, "bold"),
-            padx=9,
-            pady=5,
-        ).pack(side="left", padx=3)
+        def _on_drag(event: tk.Event) -> None:
+            if abs(event.x - drag["x"]) > 4 or abs(event.y - drag["y"]) > 4:
+                drag["moved"] = True
+            if drag["moved"]:
+                nx = max(0, min(screen_w - size, win.winfo_x() + (event.x - drag["x"])))
+                ny = max(0, min(screen_h - size, win.winfo_y() + (event.y - drag["y"])))
+                win.geometry(f"+{nx}+{ny}")
+                if self.menu_win is not None and self.menu_win.winfo_exists():
+                    self.menu_win.destroy()
+                    self.menu_win = None
 
-        tk.Button(
-            row,
-            text="Screen",
-            command=self._on_toggle_screen,
-            bg=CARD_BG,
-            fg=ACCENT_BLUE,
-            relief="flat",
-            font=("Segoe UI", 8, "bold"),
-            padx=9,
-            pady=5,
-        ).pack(side="left", padx=3)
+        def _on_release(_event: tk.Event) -> None:
+            if drag["moved"]:
+                self._save_pos(win.winfo_x(), win.winfo_y())
+            else:
+                self._toggle_orb_menu()
 
-        tk.Button(
-            row,
-            text="Mute",
-            command=self._on_mute,
-            bg=DANGER,
-            fg=FG_PRIMARY,
-            relief="flat",
-            font=("Segoe UI", 8, "bold"),
-            padx=9,
-            pady=5,
-        ).pack(side="left", padx=(3, 0))
-
-        drag_state = {"x": 0, "y": 0}
-
-        def _start_drag(event: tk.Event) -> None:
-            drag_state["x"] = event.x
-            drag_state["y"] = event.y
-
-        def _do_drag(event: tk.Event) -> None:
-            nx = win.winfo_x() + (event.x - drag_state["x"])
-            ny = win.winfo_y() + (event.y - drag_state["y"])
-            win.geometry(f"+{nx}+{ny}")
-
-        status_lbl.bind("<ButtonPress-1>", _start_drag)
-        status_lbl.bind("<B1-Motion>", _do_drag)
+        canvas.bind("<ButtonPress-1>", _on_press)
+        canvas.bind("<B1-Motion>", _on_drag)
+        canvas.bind("<ButtonRelease-1>", _on_release)
 
         self.window = win
         self._schedule_refresh()
+
+    def _toggle_orb_menu(self) -> None:
+        if self.menu_win is not None and self.menu_win.winfo_exists():
+            self.menu_win.destroy()
+            self.menu_win = None
+            return
+        if self.window is None or not self.window.winfo_exists():
+            return
+        menu = tk.Toplevel(self.parent)
+        menu.overrideredirect(True)
+        menu.attributes("-topmost", True)
+        menu.configure(bg=SIDEBAR_BG, highlightbackground=self.accent_hex, highlightthickness=2)
+
+        mw, mh = 265, 215
+        sx = self.window.winfo_screenwidth()
+        ox, oy = self.window.winfo_x(), self.window.winfo_y()
+        mx = max(12, min(sx - mw - 12, ox - mw + 72))
+        my = oy - mh - 10 if oy - mh - 10 > 20 else oy + 80
+        menu.geometry(f"{mw}x{mh}+{mx}+{my}")
+
+        box = tk.Frame(menu, bg=SIDEBAR_BG, padx=12, pady=10)
+        box.pack(fill="both", expand=True)
+        tk.Label(box, text="Hey Chatbot Assistant", font=("Segoe UI", 10, "bold"), bg=SIDEBAR_BG, fg=self.accent_hex).pack(anchor="w")
+        tk.Label(box, textvariable=self._status_var, font=("Segoe UI", 8), bg=SIDEBAR_BG, fg=FG_MUTED, wraplength=235, justify="left").pack(anchor="w", pady=(2, 8))
+
+        def _guide() -> None:
+            menu.destroy()
+            self.menu_win = None
+            if self.on_guide_screen is not None:
+                self.on_guide_screen()
+
+        def _talk() -> None:
+            menu.destroy()
+            self.menu_win = None
+            self._on_ptt()
+
+        tk.Button(box, text="Guide Me (Observe Screen & Speak)", command=_guide, bg=self.accent_hex, fg="#05130D", relief="flat", font=("Segoe UI", 8, "bold"), pady=6).pack(fill="x", pady=2)
+        tk.Button(box, text="Say 'Hey Chatbot' (Voice)", command=_talk, bg=CARD_BG, fg=ACCENT_BLUE, relief="flat", font=("Segoe UI", 8, "bold"), pady=6).pack(fill="x", pady=2)
+        tk.Button(box, text="Open Co-Pilot Studio", command=lambda: (menu.destroy(), self.on_open_studio()), bg=CARD_BG, fg=FG_PRIMARY, relief="flat", font=("Segoe UI", 8), pady=5).pack(fill="x", pady=2)
+        tk.Button(box, text="Privacy Mute (Ctrl+Shift+M)", command=lambda: (menu.destroy(), self._on_mute()), bg=DANGER, fg=FG_PRIMARY, relief="flat", font=("Segoe UI", 8, "bold"), pady=5).pack(fill="x", pady=2)
+        self.menu_win = menu
+
+    def set_status_message(self, text: str) -> None:
+        self._status_var.set(text[:110])
 
     def _on_ptt(self) -> None:
         if self.gate.is_emergency_muted:
@@ -203,19 +244,22 @@ class SiriGravityOverlay:
         if self.gate.is_emergency_muted:
             self._status_var.set("Privacy Muted (Ctrl+Shift+M)")
         elif self.tool_ctx.screen_mentor_active:
-            self._status_var.set("Screen Mentor Active")
+            self._status_var.set("Observing Screen")
         elif self.gate.is_egress_allowed:
-            self._status_var.set("Listening (Gemini Live)")
+            self._status_var.set("Listening - Hey Chatbot")
         else:
-            self._status_var.set("Idle - Say Hey Chatbot")
+            self._status_var.set("Say Hey Chatbot or tap Guide Me")
 
     def _schedule_refresh(self) -> None:
         if self.window is None or not self.window.winfo_exists():
             return
         self._update_status_text()
-        self.window.after(500, self._schedule_refresh)
+        self.window.after(700, self._schedule_refresh)
 
     def hide(self) -> None:
+        if self.menu_win is not None and self.menu_win.winfo_exists():
+            self.menu_win.destroy()
+            self.menu_win = None
         if self.window is not None and self.window.winfo_exists():
             self.window.destroy()
             self.window = None
@@ -272,7 +316,58 @@ class HeyChatbotDesktopStudio:
             on_kill_switch=self.on_kill_switch,
             on_open_studio=self.bring_to_front,
             on_talk_trigger=self.trigger_voice_greeting_and_listen,
+            on_guide_screen=lambda: self.guide_from_active_screen(
+                "Observe what is on my screen and guide me step-by-step on what I should do next.",
+                speak_reply=True,
+            ),
         )
+
+    def guide_from_active_screen(self, question: str, speak_reply: bool = True) -> None:
+        """Observe the active screen in RAM and speak step-by-step guidance (or offline warning)."""
+        profile = self._active_profile
+        if profile is None or self._chat_busy:
+            return
+        self._chat_busy = True
+        self.floating_bar.set_status_message("Observing screen to guide you...")
+        self._chat_entries.append({"is_user": True, "text": question, "actions": []})
+        if self._active_page == "copilot":
+            self._render()
+
+        def _worker() -> None:
+            try:
+                b64_img, priv_err = capture_screen_jpeg_b64()
+            except Exception as exc:
+                b64_img, priv_err = None, str(exc)
+
+            if b64_img is None:
+                reply = priv_err or "Could not capture the current screen."
+                actions: list[dict[str, Any]] = []
+            else:
+                res = self.auth_client.analyze_screen_guidance(b64_img, question)
+                reply = str(res.get("summary") or OFFLINE_GUIDE_MESSAGE)
+                actions = [
+                    {"type": "open_url", "label": f"Open {u[:28]}", "target": u}
+                    for u in (res.get("trustedLinks") or [])
+                ]
+
+            self.discussions_store.save_chat_and_trigger(
+                user_id=profile.user_id,
+                prompt=question,
+                reply=reply,
+                actions=actions,
+            )
+            if speak_reply:
+                speak_text_async(reply)
+
+            def _done() -> None:
+                self._chat_busy = False
+                self.floating_bar.set_status_message(reply)
+                self._chat_entries.append({"is_user": False, "text": reply, "actions": actions})
+                self._render()
+
+            self.root.after(0, _done)
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def trigger_voice_greeting_and_listen(self) -> None:
         """Respond when user invokes 'Hey Chatbot' / Talk on desktop and capture voice query."""
@@ -333,6 +428,10 @@ class HeyChatbotDesktopStudio:
         profile = self._active_profile
         prompt = raw_prompt.strip()
         if profile is None or not prompt or self._chat_busy:
+            return
+        lower = prompt.lower()
+        if any(k in lower for k in ("guide me", "i want to do this", "observe screen", "what should i do", "help me with this")):
+            self.guide_from_active_screen(prompt, speak_reply=True)
             return
         self._chat_busy = True
         self._chat_entries.append({"is_user": True, "text": prompt, "actions": []})

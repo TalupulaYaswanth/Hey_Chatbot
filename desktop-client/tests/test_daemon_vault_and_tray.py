@@ -315,6 +315,11 @@ class TestMeetingDaemonAndKillSwitch(unittest.TestCase):
             self.assertEqual(ex_prof.auth_provider, "google")
             self.assertEqual(client.current_session_profile().user_id, "oauth_u1")
 
+            with patch.object(client, "_http_json", side_effect=RuntimeError("Network error")):
+                offline_res = client.analyze_screen_guidance("ZmFrZQ==", "Guide me")
+            self.assertTrue(offline_res["offline"])
+            self.assertIn("Connect your network", offline_res["summary"])
+
 
 if __name__ == "__main__":
     unittest.main()

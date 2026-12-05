@@ -11,6 +11,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.hardware.display.DisplayManager
@@ -18,6 +19,8 @@ import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -27,14 +30,18 @@ import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewOutlineProvider
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import com.heychatbot.mobile.R
 import com.heychatbot.mobile.alarms.MeetingAlarmScheduler
 import com.heychatbot.mobile.network.AssistantAction
 import com.heychatbot.mobile.network.AwsWebSocketClient
@@ -153,6 +160,9 @@ class FloatingAssistantService : Service() {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
+        val density = resources.displayMetrics.density
+        val orbSizePx = (60f * density).toInt()
+        val orbPrefs = getSharedPreferences("heychatbot_orb_pos", Context.MODE_PRIVATE)
         val panelWidth = (resources.displayMetrics.widthPixels * 0.90f).toInt().coerceAtLeast(620)
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -161,10 +171,9 @@ class FloatingAssistantService : Service() {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT,
         ).apply {
-            // Anchor at the base of the screen (bottom-right) so it never blocks app headers
             gravity = Gravity.BOTTOM or Gravity.END
-            x = 28
-            y = 140
+            x = orbPrefs.getInt("orb_x", 24)
+            y = orbPrefs.getInt("orb_y", 140)
         }
 
         val container = LinearLayout(this).apply {
@@ -172,16 +181,24 @@ class FloatingAssistantService : Service() {
             gravity = Gravity.END
         }
 
-        val orbButton = Button(this).apply {
-            text = "AI"
-            textSize = 14f
-            setTextColor(Color.WHITE)
+        val orbButton = ImageButton(this).apply {
+            layoutParams = LinearLayout.LayoutParams(orbSizePx, orbSizePx)
+            setImageResource(R.drawable.ic_hey_chatbot_logo)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            contentDescription = "Hey Chatbot Floating Assistant"
+            val p = (6f * density).toInt()
+            setPadding(p, p, p, p)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#10B981"))
-                setStroke(4, Color.WHITE)
+                setColor(Color.parseColor("#0F172A"))
+                setStroke((2.5f * density).toInt().coerceAtLeast(3), Color.parseColor("#10B981"))
             }
-            setPadding(26, 26, 26, 26)
+            clipToOutline = true
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setOval(0, 0, view.width, view.height)
+                }
+            }
         }
 
         val panel = LinearLayout(this).apply {
@@ -263,13 +280,19 @@ class FloatingAssistantService : Service() {
         callOverlayBtn = voiceBtn
 
         val grabBtn = Button(this).apply {
-            text = "Grab Current Screen & Links"
+            text = "Guide Me (Observe Screen & Speak)"
             setTextColor(Color.WHITE)
             background = GradientDrawable().apply {
                 cornerRadius = 14f
                 setColor(Color.parseColor("#1E293B"))
             }
-            setOnClickListener { handleGrabScreenAndAnalyze() }
+            setOnClickListener {
+                val q = promptInput.text?.toString()?.trim().orEmpty()
+                handleGrabScreenAndAnalyze(
+                    customQuestion = q.ifBlank { null },
+                    speakOut = true,
+                )
+            }
         }
 
         val closeBtn = Button(this).apply {
@@ -323,7 +346,12 @@ class FloatingAssistantService : Service() {
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (!moved) {
+                    if (moved) {
+                        orbPrefs.edit()
+                            .putInt("orb_x", params.x)
+                            .putInt("orb_y", params.y)
+                            .apply()
+                    } else {
                         val opening = panel.visibility != View.VISIBLE
                         panel.visibility = if (opening) View.VISIBLE else View.GONE
                         params.flags = if (opening) {
@@ -346,6 +374,33 @@ class FloatingAssistantService : Service() {
         linksContainer = linksBox
     }
 
+    private fun ensureVoiceSpeaker(): VoiceCallManager {
+        return voiceCallManager ?: VoiceCallManager(
+            context = this,
+            onStateChanged = { state ->
+                mainHandler.post {
+                    statusLabel?.text = "Voice: $state"
+                    callOverlayBtn?.text = if (state == "Idle") "Call HeyChatbot (Voice)" else "End Voice Call ($state)"
+                }
+            },
+            onSpokenQuery = { spoken ->
+                handleAskServerAi(spoken, speakReply = true)
+            },
+        ).also { voiceCallManager = it }
+    }
+
+    private fun isDeviceOnline(): Boolean {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val net = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(net) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    private fun speakStatus(text: String) {
+        statusLabel?.text = text
+        ensureVoiceSpeaker().speakReply(text)
+    }
+
     private fun toggleOverlayVoiceCall() {
         val existing = voiceCallManager
         if (existing != null && existing.isCallActive) {
@@ -356,25 +411,25 @@ class FloatingAssistantService : Service() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED
         ) {
-            statusLabel?.text = "Grant Microphone permission in Hey Chatbot Setup first."
+            speakStatus("Microphone permission is needed to talk to Hey Chatbot.")
             return
         }
-        val mgr = existing ?: VoiceCallManager(
-            context = this,
-            onStateChanged = { state ->
-                mainHandler.post {
-                    statusLabel?.text = "Voice Call: $state"
-                    callOverlayBtn?.text = if (state == "Idle") "Call HeyChatbot (Voice)" else "End Voice Call ($state)"
-                }
-            },
-            onSpokenQuery = { spoken ->
-                handleAskServerAi(spoken, speakReply = true)
-            },
-        ).also { voiceCallManager = it }
-        mgr.startCall()
+        ensureVoiceSpeaker().startCall()
     }
 
     private fun handleAskServerAi(question: String, speakReply: Boolean = false) {
+        if (!isDeviceOnline()) {
+            speakStatus(ScreenGrabAnalyzer.OFFLINE_MESSAGE)
+            return
+        }
+        val lower = question.lowercase()
+        val wantsGuidance = listOf("guide", "help", "this", "screen", "what do", "how do", "observe", "next step")
+            .any { it in lower }
+        if (wantsGuidance && mediaProjection != null) {
+            handleGrabScreenAndAnalyze(customQuestion = question, speakOut = true)
+            return
+        }
+
         val base = AwsWebSocketClient.deriveHttpBaseUrl(backendHttpUrl)
             ?: "https://hey-chatbot-backend.onrender.com"
         val rawAuth = backendAuthToken.orEmpty()
@@ -385,14 +440,19 @@ class FloatingAssistantService : Service() {
             val ctx = store.buildLocalContextSummary(uid)
             val helper = AwsWebSocketClient({}, {}, {}, {})
             val resp = helper.sendAiChat(base, rawAuth, question, ctx)
+            val spokenText = if (resp.error != null && (resp.reply.contains("Could not reach", ignoreCase = true) || !isDeviceOnline())) {
+                ScreenGrabAnalyzer.OFFLINE_MESSAGE
+            } else {
+                resp.reply
+            }
             val thread = store.getOrCreateChatThread(uid)
             store.appendMessage(thread.discussionId, "user", question)
-            store.appendMessage(thread.discussionId, "assistant", resp.reply)
+            store.appendMessage(thread.discussionId, "assistant", spokenText)
             mainHandler.post {
-                statusLabel?.text = resp.reply
+                statusLabel?.text = spokenText
                 renderAssistantActions(resp.actions)
-                if (speakReply) {
-                    voiceCallManager?.speakReply(resp.reply)
+                if (speakReply || wantsGuidance || spokenText == ScreenGrabAnalyzer.OFFLINE_MESSAGE) {
+                    ensureVoiceSpeaker().speakReply(spokenText)
                 }
             }
         }
@@ -437,10 +497,15 @@ class FloatingAssistantService : Service() {
         }
     }
 
-    private fun handleGrabScreenAndAnalyze() {
+    private fun handleGrabScreenAndAnalyze(customQuestion: String? = null, speakOut: Boolean = true) {
+        if (!isDeviceOnline()) {
+            speakStatus(ScreenGrabAnalyzer.OFFLINE_MESSAGE)
+            return
+        }
         val projection = mediaProjection
         if (projection == null) {
-            statusLabel?.text = "Grant 'Screen Grab' permission in Hey Chatbot first."
+            val msg = "Enable Screen Grab in Hey Chatbot so I can observe your screen and guide you."
+            speakStatus(msg)
             return
         }
         val token = ephemeralToken.orEmpty()
@@ -454,20 +519,22 @@ class FloatingAssistantService : Service() {
         }
         val canUseProxy = !backendHttpUrl.isNullOrBlank() && bearer.isNotBlank()
         if (token.isBlank() && !canUseProxy) {
-            statusLabel?.text = "Connect WebSocket or set Backend HTTP URL first."
+            speakStatus("Please sign in inside Hey Chatbot to analyze your screen.")
             return
         }
 
-        statusLabel?.text = "Capturing screen frame in memory..."
+        statusLabel?.text = "Observing screen to guide you..."
         ioExecutor.execute {
             val jpegBytes = captureSingleInMemoryJpeg(projection)
             if (jpegBytes == null) {
-                mainHandler.post { statusLabel?.text = "Could not capture screen frame." }
+                mainHandler.post { speakStatus("Could not capture screen frame.") }
                 return@execute
             }
+            val guidanceQuestion = customQuestion?.takeIf { it.isNotBlank() }
+                ?: "Observe what I am doing on screen and guide me step-by-step on what to do next."
             val result = ScreenGrabAnalyzer.analyzeScreenJpeg(
                 jpegBytes = jpegBytes,
-                question = "Explain this screen briefly and extract any meeting or coding links.",
+                question = guidanceQuestion,
                 bearerOrApiKey = token.ifBlank { "proxy:render" },
                 backendHttpUrl = backendHttpUrl,
                 backendAuthToken = bearer,
@@ -475,6 +542,9 @@ class FloatingAssistantService : Service() {
             mainHandler.post {
                 statusLabel?.text = result.summary
                 renderTrustedLinks(result.trustedLinks)
+                if (speakOut || result.offline) {
+                    ensureVoiceSpeaker().speakReply(result.summary)
+                }
             }
         }
     }

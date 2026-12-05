@@ -8,11 +8,13 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 data class ScreenAnalysisResult(
     val summary: String,
     val trustedLinks: List<String>,
+    val offline: Boolean = false,
 )
 
 /**
@@ -20,6 +22,9 @@ data class ScreenAnalysisResult(
  * token) and filters any extracted URLs strictly through the trusted allowlist.
  */
 object ScreenGrabAnalyzer {
+
+    const val OFFLINE_MESSAGE =
+        "Connect your network. I'm offline, so I am not able to tell you right now."
 
     private val URL_REGEX = Regex("https://[^\\s<>\"')]+")
 
@@ -61,26 +66,30 @@ object ScreenGrabAnalyzer {
                 .addHeader("Authorization", "Bearer $backendAuthToken")
                 .post(proxyBody.toString().toRequestBody("application/json".toMediaType()))
                 .build()
-            client.newCall(proxyReq).execute().use { response ->
-                val raw = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    return ScreenAnalysisResult(
-                        summary = "Render AI proxy unavailable (HTTP ${response.code}).",
-                        trustedLinks = emptyList(),
-                    )
-                }
-                val parsed = runCatching { JSONObject(raw) }.getOrNull()
-                val summary = parsed?.optString("summary").orEmpty().ifBlank { "No visual summary returned." }
-                val linksArr = parsed?.optJSONArray("trustedLinks")
-                val links = buildList {
-                    if (linksArr != null) {
-                        for (i in 0 until linksArr.length()) {
-                            val u = linksArr.optString(i)
-                            if (AwsWebSocketClient.isTrustedMeetingOrMailUrl(u)) add(u)
+            return try {
+                client.newCall(proxyReq).execute().use { response ->
+                    val raw = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        return ScreenAnalysisResult(
+                            summary = "Unable to analyze screen right now (HTTP ${response.code}).",
+                            trustedLinks = emptyList(),
+                        )
+                    }
+                    val parsed = runCatching { JSONObject(raw) }.getOrNull()
+                    val summary = parsed?.optString("summary").orEmpty().ifBlank { "No visual summary returned." }
+                    val linksArr = parsed?.optJSONArray("trustedLinks")
+                    val links = buildList {
+                        if (linksArr != null) {
+                            for (i in 0 until linksArr.length()) {
+                                val u = linksArr.optString(i)
+                                if (AwsWebSocketClient.isTrustedMeetingOrMailUrl(u)) add(u)
+                            }
                         }
                     }
+                    ScreenAnalysisResult(summary = summary, trustedLinks = links)
                 }
-                return ScreenAnalysisResult(summary = summary, trustedLinks = links)
+            } catch (_: IOException) {
+                ScreenAnalysisResult(summary = OFFLINE_MESSAGE, trustedLinks = emptyList(), offline = true)
             }
         }
 
@@ -121,19 +130,23 @@ object ScreenGrabAnalyzer {
             .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
             .build()
 
-        client.newCall(request).execute().use { response ->
-            val raw = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                return ScreenAnalysisResult(
-                    summary = "AI analysis unavailable (HTTP ${response.code}).",
-                    trustedLinks = emptyList(),
+        return try {
+            client.newCall(request).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    return ScreenAnalysisResult(
+                        summary = "AI analysis unavailable (HTTP ${response.code}).",
+                        trustedLinks = emptyList(),
+                    )
+                }
+                val parsedText = extractCandidateText(raw)
+                ScreenAnalysisResult(
+                    summary = parsedText.ifBlank { "No visual summary returned." },
+                    trustedLinks = extractTrustedLinks(parsedText),
                 )
             }
-            val parsedText = extractCandidateText(raw)
-            return ScreenAnalysisResult(
-                summary = parsedText.ifBlank { "No visual summary returned." },
-                trustedLinks = extractTrustedLinks(parsedText),
-            )
+        } catch (_: IOException) {
+            ScreenAnalysisResult(summary = OFFLINE_MESSAGE, trustedLinks = emptyList(), offline = true)
         }
     }
 

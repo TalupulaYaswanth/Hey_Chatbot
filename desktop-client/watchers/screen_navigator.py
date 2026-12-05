@@ -13,6 +13,7 @@ Guarantees:
 from __future__ import annotations
 
 import asyncio
+import base64
 import ctypes
 import io
 import logging
@@ -152,6 +153,17 @@ def capture_primary_monitor_rgb(sct: Any | None = None) -> tuple[bytes, tuple[in
         monitor = local_sct.monitors[1] if len(local_sct.monitors) > 1 else local_sct.monitors[0]
         shot = local_sct.grab(monitor)
         return shot.rgb, shot.size
+
+
+def capture_screen_jpeg_b64() -> tuple[str | None, str | None]:
+    """Capture one in-memory JPEG screen frame (respecting sensitive-window privacy)."""
+    title = get_active_window_title()
+    sensitive, _kw = is_sensitive_window(title)
+    if sensitive:
+        return None, PRIVACY_PAUSE_AUDIO_MESSAGE
+    raw_rgb, size = capture_primary_monitor_rgb()
+    _img, jpeg_bytes = encode_frame_in_memory(raw_rgb, size)
+    return base64.b64encode(jpeg_bytes).decode("ascii"), None
 
 
 @dataclass
