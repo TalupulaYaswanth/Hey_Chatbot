@@ -121,9 +121,9 @@ object ScreenGrabAnalyzer {
         )
 
         val url = if (bearerOrApiKey.startsWith("AQ.")) {
-            "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-3.8-flash:generateContent?key=$bearerOrApiKey"
+            "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent?key=$bearerOrApiKey"
         } else {
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=$bearerOrApiKey"
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$bearerOrApiKey"
         }
         val request = Request.Builder()
             .url(url)

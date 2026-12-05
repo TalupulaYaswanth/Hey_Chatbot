@@ -83,9 +83,9 @@ except ImportError:  # Allows running directly via `uvicorn app:app` inside rend
 logger = logging.getLogger("heychatbot.render")
 logging.basicConfig(level=logging.INFO)
 
-_LIVE_MODEL_NAME = "models/gemini-3.8-live"
-_FLASH_MODEL_NAME = "gemini-3.8-flash"
-_FALLBACK_FLASH_MODELS = ("gemini-2.5-flash", "gemini-2.0-flash")
+_LIVE_MODEL_NAME = "models/gemini-2.0-flash-live-001"
+_FLASH_MODEL_NAME = "gemini-2.5-flash"
+_FALLBACK_FLASH_MODELS = ("gemini-2.0-flash", "gemini-2.5-flash-lite")
 _RE_USER_ID = re.compile(r"^[a-zA-Z0-9_.-]{3,32}$")
 _RE_EMAIL = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
 _RE_MEETING_URL = re.compile(r"https://[^\s<>\"']+")
@@ -463,19 +463,33 @@ def _analyze_screen_payload(image_base64: str, question: str) -> dict[str, Any]:
         "codeforces.com, leetcode.com). Never output passwords, OTPs, or bank details.\n"
         f"User request: {question[:400]}"
     )
-    res = _generate_with_flash_fallback(
-        contents=[
-            prompt,
-            types.Part.from_bytes(data=jpeg_bytes, mime_type="image/jpeg"),
-        ],
-    )
-    text = redact_sensitive_text(res.text or "") or "No visual summary returned."
-    links: list[str] = []
-    for raw_url in _RE_MEETING_URL.findall(text):
-        safe = filter_trusted_meeting_url(raw_url)
-        if safe and safe not in links:
-            links.append(safe)
-    return {"summary": text[:1500], "trustedLinks": links}
+    try:
+        res = _generate_with_flash_fallback(
+            contents=[
+                prompt,
+                types.Part.from_bytes(data=jpeg_bytes, mime_type="image/jpeg"),
+            ],
+        )
+        text = redact_sensitive_text(res.text or "") or "No visual summary returned."
+        links: list[str] = []
+        for raw_url in _RE_MEETING_URL.findall(text):
+            safe = filter_trusted_meeting_url(raw_url)
+            if safe and safe not in links:
+                links.append(safe)
+        return {"summary": text[:1500], "trustedLinks": links}
+    except Exception as exc:
+        logger.warning("Gemini screen analysis fallback triggered: %s", exc)
+        err_msg = redact_sensitive_text(str(exc))
+        hint = (
+            "Enable Vertex AI API (aiplatform.googleapis.com) in Google Cloud Console or update GEMINI_API_KEY on Render."
+            if ("PERMISSION_DENIED" in err_msg or "aiplatform.googleapis.com" in err_msg)
+            else "I could not analyze the screen right now. Please check your Gemini API configuration on Render."
+        )
+        return {
+            "summary": hint,
+            "trustedLinks": [],
+            "source": f"fallback:{type(exc).__name__}",
+        }
 
 
 def _infer_assistant_actions(prompt: str, extra_text: str = "") -> list[dict[str, str]]:
