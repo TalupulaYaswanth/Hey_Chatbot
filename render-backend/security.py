@@ -70,44 +70,107 @@ def get_gemini_api_key() -> str:
     return raw.strip()
 
 
-def _unwrap_oauth_json(raw: str) -> dict[str, Any] | None:
+def _unwrap_oauth_json(raw: str, prefer_web: bool = False) -> dict[str, Any] | None:
     cleaned = raw.strip()
     if not cleaned:
         return None
+    if (cleaned.startswith('"') and cleaned.endswith('"')) or (
+        cleaned.startswith("'") and cleaned.endswith("'")
+    ):
+        inner = cleaned[1:-1].strip()
+        if inner.startswith("{") or "\\\"" in inner:
+            cleaned = inner.replace('\\"', '"') if '\\"' in inner and not inner.startswith('{"') else inner
     if not cleaned.startswith("{"):
         parts = [p.strip() for p in cleaned.split(",") if p.strip()]
         if not parts:
             return None
-        return {"client_id": parts[0], "client_ids": parts}
-    parsed = json.loads(cleaned)
+        return {"client_id": parts[0], "client_ids": parts, "_oauth_format": "client-id-list"}
+    try:
+        parsed = json.loads(cleaned)
+    except json.JSONDecodeError:
+        return None
+    if isinstance(parsed, str):
+        try:
+            parsed = json.loads(parsed)
+        except json.JSONDecodeError:
+            return None
     if not isinstance(parsed, dict):
         return None
-    for key in ("installed", "web", "android"):
+    order = ("web", "installed", "android") if prefer_web else ("installed", "web", "android")
+    for key in order:
         if isinstance(parsed.get(key), dict):
-            return {**parsed[key], **{k: v for k, v in parsed.items() if k != key}}
-    return parsed
+            return {
+                **parsed[key],
+                **{k: v for k, v in parsed.items() if k != key},
+                "_oauth_format": f"{key}-nested",
+            }
+    return {**parsed, "_oauth_format": "flat-json"}
 
 
 def get_google_oauth_config() -> dict[str, Any] | None:
     """Parse primary Google OAuth JSON from GOOGLE_OAUTH_CLIENT (or Desktop fallback)."""
     for env_name in ("GOOGLE_OAUTH_CLIENT", "GOOGLE_OAUTH_CLIENT_DESKTOP", "GOOGLE_OAUTH_CLIENT_MOBILE"):
-        cfg = _unwrap_oauth_json(os.environ.get(env_name, ""))
+        cfg = _unwrap_oauth_json(os.environ.get(env_name, ""), prefer_web=True)
         if cfg:
             return cfg
     return None
 
 
-def get_google_oauth_web_client() -> dict[str, str] | None:
+def get_google_oauth_web_client() -> dict[str, Any] | None:
     """Return client_id + client_secret for server-brokered Google OAuth code flow, if configured."""
+    fallback_secret = (
+        os.environ.get("GOOGLE_OAUTH_CLIENT_SECRET", "").strip()
+        or os.environ.get("GOOGLE_CLIENT_SECRET", "").strip()
+    )
+    fallback_id = (
+        os.environ.get("GOOGLE_OAUTH_CLIENT_ID", "").strip()
+        or os.environ.get("GOOGLE_CLIENT_ID", "").strip()
+    )
     for env_name in ("GOOGLE_OAUTH_CLIENT", "GOOGLE_OAUTH_CLIENT_DESKTOP", "GOOGLE_OAUTH_CLIENT_MOBILE"):
-        cfg = _unwrap_oauth_json(os.environ.get(env_name, ""))
+        cfg = _unwrap_oauth_json(os.environ.get(env_name, ""), prefer_web=True)
         if not cfg:
             continue
-        cid = str(cfg.get("client_id") or "").strip()
-        csecret = str(cfg.get("client_secret") or "").strip()
+        cid = str(cfg.get("client_id") or fallback_id or "").strip()
+        csecret = str(cfg.get("client_secret") or fallback_secret or "").strip()
+        redirect_uris = [str(u).strip() for u in (cfg.get("redirect_uris") or []) if str(u).strip()]
         if cid and csecret:
-            return {"client_id": cid, "client_secret": csecret, "env": env_name}
+            return {
+                "client_id": cid,
+                "client_secret": csecret,
+                "env": env_name,
+                "format": str(cfg.get("_oauth_format") or "json"),
+                "redirect_uris": redirect_uris,
+            }
+    if fallback_id and fallback_secret:
+        return {
+            "client_id": fallback_id,
+            "client_secret": fallback_secret,
+            "env": "GOOGLE_CLIENT_ID/GOOGLE_CLIENT_SECRET",
+            "format": "separate-env",
+            "redirect_uris": [],
+        }
     return None
+
+
+def describe_google_oauth_status(redirect_uri: str) -> dict[str, Any]:
+    """Return secret-free Google OAuth diagnostics for startup logs and /auth/google/config."""
+    allowed_ids = get_allowed_google_client_ids()
+    primary_cfg = _unwrap_oauth_json(os.environ.get("GOOGLE_OAUTH_CLIENT", ""), prefer_web=True)
+    web_client = get_google_oauth_web_client()
+    cid = web_client["client_id"] if web_client else (allowed_ids[0] if allowed_ids else "")
+    masked_cid = f"{cid[:12]}...{cid[-20:]}" if len(cid) > 36 else ("set" if cid else "missing")
+    declared_uris = list((web_client or {}).get("redirect_uris") or (primary_cfg or {}).get("redirect_uris") or [])
+    return {
+        "configured": len(allowed_ids) > 0,
+        "webFlowReady": bool(web_client),
+        "envSource": (web_client or {}).get("env") or ("GOOGLE_OAUTH_CLIENT" if primary_cfg else "missing"),
+        "jsonFormat": (web_client or {}).get("format") or (primary_cfg or {}).get("_oauth_format") or "missing",
+        "maskedClientId": masked_cid,
+        "hasClientSecret": bool(web_client and web_client.get("client_secret")),
+        "allowedClientCount": len(allowed_ids),
+        "redirectUri": redirect_uri,
+        "redirectUriInJson": redirect_uri in declared_uris if declared_uris else None,
+    }
 
 
 def issue_oauth_state(payload: dict[str, Any], ttl_seconds: int = 600) -> str:

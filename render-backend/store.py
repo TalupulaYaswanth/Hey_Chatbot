@@ -124,6 +124,18 @@ class RenderStateStore:
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS user_google_tokens (
+                    user_id TEXT PRIMARY KEY,
+                    access_token TEXT NOT NULL,
+                    refresh_token TEXT,
+                    scope TEXT NOT NULL DEFAULT '',
+                    expires_at INTEGER NOT NULL DEFAULT 0,
+                    updated_at INTEGER NOT NULL
+                )
+                """
+            )
 
     @staticmethod
     def _row_to_profile(row: sqlite3.Row) -> dict[str, Any]:
@@ -441,3 +453,46 @@ class RenderStateStore:
                 "session_token": row["session_token"],
                 "expires_at": int(row["expires_at"]),
             }
+
+    def save_user_google_tokens(
+        self,
+        user_id: str,
+        access_token: str,
+        refresh_token: str | None = None,
+        scope: str = "",
+        expires_at: int = 0,
+    ) -> None:
+        now = int(time.time())
+        with self._connect() as conn:
+            existing = conn.execute(
+                "SELECT refresh_token FROM user_google_tokens WHERE user_id = ?",
+                (user_id,),
+            ).fetchone()
+            kept_refresh = refresh_token or (existing["refresh_token"] if existing else None)
+            conn.execute(
+                """
+                INSERT INTO user_google_tokens (
+                    user_id, access_token, refresh_token, scope, expires_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    access_token = excluded.access_token,
+                    refresh_token = ?,
+                    scope = excluded.scope,
+                    expires_at = excluded.expires_at,
+                    updated_at = excluded.updated_at
+                """,
+                (user_id, access_token, kept_refresh, scope, expires_at, now, kept_refresh),
+            )
+
+    def get_user_google_tokens(self, user_id: str | None = None) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            if user_id:
+                row = conn.execute(
+                    "SELECT * FROM user_google_tokens WHERE user_id = ?",
+                    (user_id,),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM user_google_tokens ORDER BY updated_at DESC LIMIT 1"
+                ).fetchone()
+        return dict(row) if row else None

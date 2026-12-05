@@ -390,6 +390,70 @@ class TestRenderBackend(unittest.TestCase):
         )
         self.assertEqual(login_ok.status_code, 200)
 
+    def test_google_oauth_flat_and_web_json_scopes_and_diagnostics(self) -> None:
+        from urllib.parse import parse_qs, urlparse
+        from security import describe_google_oauth_status
+
+        flat_cfg = json.dumps(
+            {
+                "client_id": "flat-web-client.apps.googleusercontent.com",
+                "client_secret": "flat-secret-never-logged",
+                "redirect_uris": ["https://hey-chatbot-backend.onrender.com/auth/google/callback"],
+            }
+        )
+        with patch.dict(os.environ, {"GOOGLE_OAUTH_CLIENT": flat_cfg}, clear=False):
+            diag = describe_google_oauth_status("https://hey-chatbot-backend.onrender.com/auth/google/callback")
+            self.assertTrue(diag["webFlowReady"])
+            self.assertEqual(diag["jsonFormat"], "flat-json")
+            self.assertTrue(diag["redirectUriInJson"])
+            self.assertNotIn("flat-secret-never-logged", json.dumps(diag))
+
+            cfg = self.client.get("/auth/google/config")
+            self.assertEqual(cfg.status_code, 200)
+            self.assertEqual(cfg.json()["jsonFormat"], "flat-json")
+            self.assertNotIn("flat-secret-never-logged", cfg.text)
+
+            start = self.client.get(
+                "/auth/google/start",
+                params={"platform": "mobile"},
+                follow_redirects=False,
+            )
+            self.assertEqual(start.status_code, 302)
+            q = parse_qs(urlparse(start.headers["location"]).query)
+            scopes = q["scope"][0]
+            self.assertIn("https://www.googleapis.com/auth/gmail.readonly", scopes)
+            self.assertIn("https://www.googleapis.com/auth/gmail.compose", scopes)
+            self.assertIn("https://www.googleapis.com/auth/calendar.readonly", scopes)
+            state_val = q["state"][0]
+
+            fake_token_resp = MagicMock(ok=True, status_code=200)
+            fake_token_resp.json.return_value = {
+                "id_token": "fake-google-id-token",
+                "access_token": "ya29.test-access-token",
+                "refresh_token": "1//test-refresh-token",
+                "scope": scopes,
+                "expires_in": 3600,
+            }
+            with patch("app.requests.post", return_value=fake_token_resp), patch(
+                "app.id_token.verify_oauth2_token",
+                return_value={
+                    "aud": "flat-web-client.apps.googleusercontent.com",
+                    "email": "calendar.user@gmail.com",
+                    "email_verified": True,
+                    "name": "Calendar User",
+                },
+            ):
+                cb = self.client.get(
+                    "/auth/google/callback",
+                    params={"code": "google-code-scopes", "state": state_val},
+                )
+            self.assertEqual(cb.status_code, 200)
+            saved_user = self.app.state.store.get_user_by_email("calendar.user@gmail.com")
+            self.assertIsNotNone(saved_user)
+            toks = self.app.state.store.get_user_google_tokens(saved_user["userId"])
+            self.assertIsNotNone(toks)
+            self.assertEqual(toks["refresh_token"], "1//test-refresh-token")
+
 
 if __name__ == "__main__":
     unittest.main()

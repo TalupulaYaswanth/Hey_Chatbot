@@ -155,7 +155,7 @@ class AuthRepository(private val vault: SecureVault) {
             )
         }
         val redirect = URLEncoder.encode("heychatbot://auth-callback", "UTF-8")
-        "$base/auth/google/start?platform=mobile&redirect_uri=$redirect"
+        "$base/auth/google/start?platform=mobile&redirect_uri=$redirect&include_permissions=true"
     }
 
     fun exchangeGoogleCode(code: String): Result<MobileUserSession> = runCatching {

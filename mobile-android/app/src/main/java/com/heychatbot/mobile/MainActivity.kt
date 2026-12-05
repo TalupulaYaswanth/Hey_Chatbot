@@ -361,11 +361,11 @@ private fun AuthGateScreen(
             onConsumeGoogleCallback()
         } else if (!googleCallbackCode.isNullOrBlank()) {
             val code = googleCallbackCode
-            onConsumeGoogleCallback()
             googleBusy = true
             infoMsg = "Verifying Google sign-in with Render..."
             errorMsg = null
             val res = withContext(Dispatchers.IO) { authRepo.exchangeGoogleCode(code) }
+            onConsumeGoogleCallback()
             googleBusy = false
             res.onSuccess {
                 infoMsg = null

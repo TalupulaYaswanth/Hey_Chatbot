@@ -41,6 +41,7 @@ from pydantic import BaseModel, Field
 
 try:
     from .security import (
+        describe_google_oauth_status,
         extract_bearer_header,
         filter_trusted_meeting_url,
         get_allowed_google_client_ids,
@@ -60,6 +61,7 @@ try:
     from .store import RenderStateStore
 except ImportError:  # Allows running directly via `uvicorn app:app` inside render-backend/
     from security import (
+        describe_google_oauth_status,
         extract_bearer_header,
         filter_trusted_meeting_url,
         get_allowed_google_client_ids,
@@ -205,8 +207,20 @@ def _generate_with_flash_fallback(contents: Any, config: types.GenerateContentCo
     raise RuntimeError("No Gemini model candidates available")
 
 
+def _default_public_callback_url() -> str:
+    """Resolve default public Render HTTPS callback URL for startup logging & OAuth fallback."""
+    explicit = os.environ.get("GOOGLE_OAUTH_REDIRECT_URI", "").strip()
+    if explicit:
+        return explicit
+    external_base = os.environ.get("RENDER_EXTERNAL_URL", "https://hey-chatbot-backend.onrender.com").strip().rstrip("/")
+    return f"{external_base}/auth/google/callback"
+
+
 def _resolve_public_callback_url(request: Request) -> str:
     """Resolve the public HTTPS callback URL for /auth/google/callback."""
+    explicit = os.environ.get("GOOGLE_OAUTH_REDIRECT_URI", "").strip()
+    if explicit:
+        return explicit
     host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip()
     proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "https").split(",")[0].strip().lower()
     if host.endswith(".onrender.com"):
@@ -311,10 +325,21 @@ def _mint_gemini_ephemeral_token() -> dict[str, Any]:
     }
 
 
-def _sync_google_calendar_today(store: RenderStateStore) -> dict[str, Any]:
+def _sync_google_calendar_today(store: RenderStateStore, user_id: str | None = None) -> dict[str, Any]:
     oauth_cfg = get_google_oauth_config()
-    if not oauth_cfg:
-        return {"skipped": True, "reason": "GOOGLE_OAUTH_CLIENT not configured", "events": []}
+    web_client = get_google_oauth_web_client()
+    user_tokens = store.get_user_google_tokens(user_id=user_id)
+    access_token = (user_tokens or {}).get("access_token") or (oauth_cfg or {}).get("token")
+    refresh_token = (user_tokens or {}).get("refresh_token") or (oauth_cfg or {}).get("refresh_token")
+    client_id = (web_client or oauth_cfg or {}).get("client_id")
+    client_secret = (web_client or oauth_cfg or {}).get("client_secret")
+
+    if not client_id or (not access_token and not refresh_token):
+        return {
+            "skipped": True,
+            "reason": "Google Calendar OAuth user token not linked yet (sign in with Google to grant calendar access)",
+            "events": [],
+        }
 
     tz_name = os.environ.get("CALENDAR_TIMEZONE", "Asia/Kolkata")
     tz = ZoneInfo(tz_name)
@@ -323,15 +348,22 @@ def _sync_google_calendar_today(store: RenderStateStore) -> dict[str, Any]:
     end_of_day = start_of_day + datetime.timedelta(days=1)
 
     creds = Credentials(
-        token=oauth_cfg.get("token"),
-        refresh_token=oauth_cfg.get("refresh_token"),
-        token_uri=oauth_cfg.get("token_uri", "https://oauth2.googleapis.com/token"),
-        client_id=oauth_cfg.get("client_id"),
-        client_secret=oauth_cfg.get("client_secret"),
+        token=access_token,
+        refresh_token=refresh_token,
+        token_uri=(oauth_cfg or {}).get("token_uri", "https://oauth2.googleapis.com/token"),
+        client_id=client_id,
+        client_secret=client_secret,
         scopes=["https://www.googleapis.com/auth/calendar.readonly"],
     )
-    if not creds.valid:
+    if not creds.valid and creds.refresh_token:
         creds.refresh(_google_transport)
+        if user_tokens and creds.token:
+            store.save_user_google_tokens(
+                user_id=str(user_tokens["user_id"]),
+                access_token=creds.token,
+                refresh_token=creds.refresh_token,
+                scope=str(user_tokens.get("scope") or ""),
+            )
 
     service = build("calendar", "v3", credentials=creds, cache_discovery=False)
     resp = (
@@ -599,6 +631,33 @@ def create_app(db_path: Path | None = None) -> FastAPI:
                 except Exception:
                     logger.exception("Periodic Render calendar sync failed")
 
+        oauth_diag = describe_google_oauth_status(_default_public_callback_url())
+        if oauth_diag["webFlowReady"]:
+            logger.info(
+                "Google OAuth READY | source=%s format=%s clientId=%s hasClientSecret=%s allowedClients=%d redirectUri=%s",
+                oauth_diag["envSource"],
+                oauth_diag["jsonFormat"],
+                oauth_diag["maskedClientId"],
+                oauth_diag["hasClientSecret"],
+                oauth_diag["allowedClientCount"],
+                oauth_diag["redirectUri"],
+            )
+            if oauth_diag["redirectUriInJson"] is False:
+                logger.warning(
+                    "Google OAuth redirectUri (%s) is not listed in GOOGLE_OAUTH_CLIENT redirect_uris; confirm it is added in Google Cloud Console.",
+                    oauth_diag["redirectUri"],
+                )
+        else:
+            logger.warning(
+                "Google OAuth NOT READY for Web/Mobile sign-in | source=%s format=%s clientId=%s hasClientSecret=%s allowedClients=%d expectedRedirectUri=%s",
+                oauth_diag["envSource"],
+                oauth_diag["jsonFormat"],
+                oauth_diag["maskedClientId"],
+                oauth_diag["hasClientSecret"],
+                oauth_diag["allowedClientCount"],
+                oauth_diag["redirectUri"],
+            )
+
         if get_google_oauth_config() is not None:
             sync_task = asyncio.create_task(_periodic_calendar_loop())
         try:
@@ -739,6 +798,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         allowed_ids = get_allowed_google_client_ids()
         web_client = get_google_oauth_web_client()
         callback_url = _resolve_public_callback_url(request)
+        diag = describe_google_oauth_status(callback_url)
         reason = None
         if not allowed_ids:
             reason = "No Google OAuth client_id configured in GOOGLE_OAUTH_CLIENT or GOOGLE_ALLOWED_CLIENT_IDS."
@@ -751,8 +811,10 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             "configured": len(allowed_ids) > 0,
             "webFlowReady": bool(web_client),
             "clientId": web_client["client_id"] if web_client else (allowed_ids[0] if allowed_ids else None),
+            "jsonFormat": diag["jsonFormat"],
             "allowedClientCount": len(allowed_ids),
             "redirectUri": callback_url,
+            "redirectUriInJson": diag["redirectUriInJson"],
             "missingReason": reason,
         }
 
@@ -761,7 +823,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         request: Request,
         platform: str = "web",
         redirect_uri: str = "",
-        include_permissions: bool = False,
+        include_permissions: bool = True,
     ) -> Response:
         clean_platform = platform.strip().lower()
         if clean_platform not in ("web", "desktop", "mobile"):
@@ -817,6 +879,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             "response_type": "code",
             "scope": " ".join(scopes),
             "access_type": "offline",
+            "include_granted_scopes": "true",
             "prompt": "select_account consent" if include_permissions else "select_account",
             "state": state,
         }
@@ -893,6 +956,18 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         user_item, session_token = await asyncio.to_thread(
             _verify_and_login_google_id_token, store, raw_id_token
         )
+        access_token = str(token_res.get("access_token") or "").strip()
+        refresh_token = str(token_res.get("refresh_token") or "").strip() or None
+        granted_scope = str(token_res.get("scope") or "").strip()
+        expires_in = int(token_res.get("expires_in") or 3600)
+        if access_token:
+            store.save_user_google_tokens(
+                user_id=user_item["userId"],
+                access_token=access_token,
+                refresh_token=refresh_token,
+                scope=granted_scope,
+                expires_at=int(time.time()) + expires_in,
+            )
         one_time_code = secrets.token_urlsafe(24)
         store.save_oauth_exchange_code(
             code=one_time_code,
