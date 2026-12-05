@@ -485,7 +485,7 @@
     if (!code && !err) return;
     const cleanUrl = `${window.location.pathname}${window.location.hash || "#tab-auth"}`;
     window.history.replaceState({}, document.title, cleanUrl);
-    document.querySelector('[data-tab="tab-auth"]')?.click();
+    document.querySelector('[data-tab="auth"]')?.click();
     if (err) {
       if (authStatusEl) authStatusEl.textContent = `Google Sign-In error: ${err}`;
       return;

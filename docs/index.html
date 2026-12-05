@@ -1,174 +1,274 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Hey Chatbot — Gemini-Powered Antigravity Co-Pilot</title>
-  <meta name="description" content="Hey Chatbot: Your floating circular AI co-pilot for Windows Laptop (.exe) and Android (.apk) with spoken step-by-step screen guidance, 2-option App & Link triggers, and local-first privacy." />
+  <title>Hey Chatbot — Antigravity-Inspired Gemini Co-Pilot</title>
+  <meta name="description" content="Hey Chatbot: Experience liftoff with an orbital AI co-pilot for Windows (.exe) and Android (.apk). Spoken screen guidance, 2-option Link & Installed App triggers, and local-first privacy." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <div class="cosmos-bg" aria-hidden="true"></div>
-  <div class="grid-veil" aria-hidden="true"></div>
-
+  <!-- Clean Top Header modeled after Antigravity Web -->
   <header class="topbar">
     <div class="container topbar-inner">
-      <a href="#top" class="brand">
-        <span class="logo-orb" aria-hidden="true">
-          <svg viewBox="0 0 64 64" width="34" height="34">
+      <a href="#top" class="brand" aria-label="Hey Chatbot Home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 64 64" width="32" height="32">
             <defs>
-              <linearGradient id="orbGrad" x1="0" y1="0" x2="1" y2="1">
+              <linearGradient id="agGrad" x1="0" y1="0" x2="1" y2="1">
                 <stop offset="0%" stop-color="var(--accent)" />
-                <stop offset="55%" stop-color="#38BDF8" />
-                <stop offset="100%" stop-color="#C084FC" />
+                <stop offset="55%" stop-color="#3279F9" />
+                <stop offset="100%" stop-color="#6366F1" />
               </linearGradient>
             </defs>
-            <circle cx="32" cy="32" r="28" fill="#060A14" stroke="url(#orbGrad)" stroke-width="3.5" />
-            <rect x="20" y="24" width="5" height="16" rx="2.5" fill="var(--accent)" />
-            <rect x="29.5" y="15" width="5" height="34" rx="2.5" fill="#F8FAFC" />
-            <rect x="39" y="21" width="5" height="22" rx="2.5" fill="#38BDF8" />
+            <circle cx="32" cy="32" r="27" fill="#121317" stroke="url(#agGrad)" stroke-width="3.5" />
+            <rect x="19.5" y="23.5" width="5.5" height="17" rx="2.75" fill="var(--accent)" />
+            <rect x="29.25" y="15" width="5.5" height="34" rx="2.75" fill="#FFFFFF" />
+            <rect x="39" y="20.5" width="5.5" height="23" rx="2.75" fill="#3279F9" />
           </svg>
         </span>
-        <div>
+        <span class="brand-text">
           <strong>Hey Chatbot</strong>
-          <span class="badge">Gemini Antigravity Platform</span>
-        </div>
+          <small>Gemini Antigravity Platform</small>
+        </span>
       </a>
 
       <nav class="nav-links" aria-label="Primary Navigation">
-        <a href="#bento">Capabilities</a>
-        <a href="#download">Releases</a>
-        <a href="#interactive">Web Playground</a>
-        <a href="#backend">Cloud Health</a>
+        <a href="#overview">Product</a>
+        <a href="#orb-stage">Vision Orb</a>
+        <a href="#capabilities">Capabilities</a>
+        <a href="#interactive">Web App</a>
+        <a href="#backend">Cloud</a>
         <a href="https://github.com/TalupulaYaswanth/Hey_Chatbot" target="_blank" rel="noopener">GitHub</a>
       </nav>
 
-      <div class="theme-pills" aria-label="Theme Accent Selector">
-        <button class="swatch active" data-color="#10B981" title="Emerald" style="background:#10B981"></button>
-        <button class="swatch" data-color="#38BDF8" title="Ocean" style="background:#38BDF8"></button>
-        <button class="swatch" data-color="#A855F7" title="Violet" style="background:#A855F7"></button>
-        <button class="swatch" data-color="#F59E0B" title="Amber" style="background:#F59E0B"></button>
-        <button class="swatch" data-color="#F43F5E" title="Rose" style="background:#F43F5E"></button>
+      <div class="header-actions">
+        <div class="theme-pills" aria-label="Accent Color Selector">
+          <button class="swatch active" data-color="#3279F9" title="Antigravity Blue" style="background:#3279F9"></button>
+          <button class="swatch" data-color="#10B981" title="Emerald" style="background:#10B981"></button>
+          <button class="swatch" data-color="#6366F1" title="Indigo" style="background:#6366F1"></button>
+          <button class="swatch" data-color="#F59E0B" title="Amber" style="background:#F59E0B"></button>
+          <button class="swatch" data-color="#F43F5E" title="Rose" style="background:#F43F5E"></button>
+        </div>
+        <button class="pill-toggle" id="themeModeBtn" type="button" aria-label="Toggle Light and Dark IDE Theme">
+          <span class="toggle-dot" aria-hidden="true"></span>
+          <span id="themeModeLabel">Dark IDE</span>
+        </button>
+        <a href="#interactive" class="btn-nav-primary">Open Web App</a>
       </div>
     </div>
   </header>
 
   <main id="top">
-    <!-- Antigravity Orbital Hero -->
-    <section class="hero">
-      <div class="container hero-grid">
-        <div class="hero-copy">
-          <div class="pill-tag">
-            <span class="pulse-dot" aria-hidden="true"></span>
-            Gemini Voice • Screen Observer • Local Triggers
-          </div>
-          <h1>
-            Intelligence that <span class="gravity-gradient">orbits your screen.</span>
-          </h1>
-          <p class="lead">
-            Say <strong>"Hey Chatbot"</strong> on Windows or Android. A circular floating orb observes what you are doing, guides you step-by-step through your speakers, runs local App &amp; Link triggers, and keeps every conversation strictly on your device.
-          </p>
+    <!-- Hero Section with Live Zero-Gravity Particle Canvas -->
+    <section class="hero-stage">
+      <canvas id="gravityCanvas" aria-hidden="true"></canvas>
+      <div class="hero-ambient" aria-hidden="true"></div>
 
-          <div id="download" class="download-actions">
-            <button class="btn btn-primary btn-pill" data-download="windows">
-              <span class="btn-title">Download for Windows</span>
-              <span class="btn-sub">HeyChatbot-Windows.exe</span>
-            </button>
-            <button class="btn btn-secondary btn-pill" data-download="android">
-              <span class="btn-title">Download for Android</span>
-              <span class="btn-sub">HeyChatbot-Android.apk</span>
-            </button>
-          </div>
-
-          <div class="download-meta">
-            <span>CI-Verified Builds</span>
-            <span>/</span>
-            <a href="https://github.com/TalupulaYaswanth/Hey_Chatbot/releases/tag/latest" target="_blank" rel="noopener">Latest Release</a>
-            <span>/</span>
-            <a href="https://github.com/TalupulaYaswanth/Hey_Chatbot/actions" target="_blank" rel="noopener">Build Pipeline</a>
-          </div>
+      <div class="container hero-center">
+        <div class="announcement-pill reveal-up is-visible">
+          <span class="pill-indicator" aria-hidden="true"></span>
+          <span>Gemini Voice • Corner Floating Orb • Local Triggers</span>
         </div>
 
-        <!-- Gravity Orbital Stage -->
-        <div class="hero-visual">
-          <div class="glass-card orb-stage">
-            <div class="orbit-system">
-              <div class="orbit-ring outer" aria-hidden="true"></div>
-              <div class="orbit-ring inner" aria-hidden="true"></div>
-              <div class="orb-glow" aria-hidden="true"></div>
-              <div class="orb-core" id="demoOrbBtn" role="button" tabindex="0" title="Click to simulate floating orb screen guidance">
-                <svg viewBox="0 0 64 64" width="64" height="64">
-                  <rect x="18" y="23" width="5.5" height="18" rx="2.75" fill="var(--accent)" />
-                  <rect x="29.25" y="13" width="5.5" height="38" rx="2.75" fill="#FFFFFF" />
-                  <rect x="40.5" y="20" width="5.5" height="24" rx="2.75" fill="#38BDF8" />
-                </svg>
+        <h1 class="hero-title reveal-up is-visible">
+          Experience liftoff with your
+          <span class="hero-accent-line">screen-aware AI co-pilot.</span>
+        </h1>
+
+        <p class="hero-lead reveal-up is-visible">
+          Say <strong>"Hey Chatbot"</strong> on Windows or Android. A draggable circular orb observes what is on your screen, speaks clear step-by-step guidance through your speakers, launches Link or Installed App triggers, and stores every conversation strictly on your own device.
+        </p>
+
+        <div id="download" class="hero-cta-group reveal-up is-visible">
+          <button class="btn btn-ink btn-pill" data-download="windows">
+            <span class="btn-title">Download for Windows</span>
+            <span class="btn-sub">Portable HeyChatbot-Windows.exe</span>
+          </button>
+          <button class="btn btn-accent-solid btn-pill" data-download="android">
+            <span class="btn-title">Download for Android</span>
+            <span class="btn-sub">Installable HeyChatbot-Android.apk</span>
+          </button>
+          <a href="#interactive" class="btn btn-ghost btn-pill">
+            <span class="btn-title">Open Web Workspace</span>
+            <span class="btn-sub">Charts • Alarms • Google Auth</span>
+          </a>
+        </div>
+
+        <div class="hero-meta reveal-up is-visible">
+          <span>CI-Verified Builds</span>
+          <span class="sep">/</span>
+          <a href="https://github.com/TalupulaYaswanth/Hey_Chatbot/releases/tag/latest" target="_blank" rel="noopener">Latest Release Assets</a>
+          <span class="sep">/</span>
+          <a href="https://github.com/TalupulaYaswanth/Hey_Chatbot/actions" target="_blank" rel="noopener">GitHub Actions Pipeline</a>
+        </div>
+      </div>
+
+      <!-- Interactive Antigravity IDE Showcase Window -->
+      <div id="overview" class="container showcase-wrap reveal-up">
+        <div class="ide-window">
+          <div class="ide-chrome">
+            <div class="chrome-dots" aria-hidden="true">
+              <span></span><span></span><span></span>
+            </div>
+            <div class="ide-tabs" role="tablist" aria-label="Workspace Showcase Modes">
+              <button class="ide-tab active" data-stage="mission" type="button">Mission Control</button>
+              <button class="ide-tab" data-stage="orb" type="button">Circular Vision Orb</button>
+              <button class="ide-tab" data-stage="triggers" type="button">2-Option Trigger Popup</button>
+            </div>
+            <div class="chrome-status" id="stageBadge">Agent Mission Control • Local First</div>
+          </div>
+
+          <div class="ide-body">
+            <div class="ide-visual-pane">
+              <img
+                src="assets/antigravity-hero-stage.jpg"
+                alt="Hey Chatbot floating workspace and orbital sound sphere preview"
+                class="ide-artwork"
+                loading="eager"
+              />
+              <div class="visual-hud">
+                <div class="hud-waveform" aria-hidden="true">
+                  <span></span><span></span><span></span><span></span><span></span>
+                </div>
+                <div>
+                  <strong>Live Acoustic Orbit</strong>
+                  <small>Spoken TTS guidance + instant offline guard</small>
+                </div>
               </div>
-              <span class="sat-node n1">Voice: "Hey Chatbot"</span>
-              <span class="sat-node n2">Spoken Guide</span>
-              <span class="sat-node n3">App Triggers</span>
             </div>
 
-            <p class="orb-caption" id="orbStatus">Tap the Floating Orb to preview live screen observation</p>
-            <div class="orb-result hidden" id="orbResult"></div>
-            <div class="mini-chips">
-              <span class="chip">Corner-Docked &amp; Draggable</span>
-              <span class="chip">Privacy Auto-Pause</span>
-              <span class="chip">Offline Network Guard</span>
+            <div class="ide-console-pane">
+              <h2 id="stageHeadline">Continuous voice &amp; screen orchestration with strict guardrails</h2>
+              <div class="cmd-bar">
+                <code id="stageCmd">$ hey-chatbot listen --wake "Hey Chatbot" --storage local-sqlite</code>
+              </div>
+              <div class="terminal-feed" id="stageTerminal"></div>
+              <div class="stage-metrics">
+                <span class="metric-chip" id="stageMetricA">0 KB Server Chat Logs</span>
+                <span class="metric-chip" id="stageMetricB">1024x576 RAM Frames</span>
+                <span class="metric-chip" id="stageMetricC">PBKDF2 + Google OAuth</span>
+              </div>
             </div>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- Gemini Antigravity Bento Showcase -->
-    <section id="bento" class="section">
+    <!-- Interactive Vision Orb & Real-Time Acoustic Stage -->
+    <section id="orb-stage" class="section surface-band">
+      <div class="container vision-grid">
+        <div class="vision-copy reveal-up">
+          <span class="eyebrow">Floating Circular Orb</span>
+          <h2>Always in your corner. Speaks directly through your speakers.</h2>
+          <p class="section-lead">
+            Drag the circular Hey Chatbot emblem anywhere along the corner of your Windows desktop or Android phone screen. Ask <em>"Hey Chatbot, I want to do this, guide me"</em> to analyze the current viewport in RAM and speak step-by-step directions — or immediately warn you aloud if your device goes offline.
+          </p>
+
+          <div class="feature-checklist">
+            <div class="check-card surface-card">
+              <strong>Corner-Docked &amp; Position Saved</strong>
+              <span>Persists your exact preferred screen corner locally across restarts.</span>
+            </div>
+            <div class="check-card surface-card">
+              <strong>RAM-Only Privacy Capture</strong>
+              <span>Frames never hit disk or cloud storage and auto-pause over password windows.</span>
+            </div>
+            <div class="check-card surface-card">
+              <strong>Network-Aware Spoken Guidance</strong>
+              <span>Tells you what to click online; notifies you verbally if network connection is absent.</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="vision-stage-card surface-card reveal-up">
+          <div class="orb-art-header">
+            <img src="assets/orb-vision-card.jpg" alt="Circular floating sound-wave orb docked on screen corner" loading="lazy" />
+          </div>
+          <div class="orbit-interactive">
+            <div class="orbit-system">
+              <div class="orbit-ring outer" aria-hidden="true"></div>
+              <div class="orbit-ring inner" aria-hidden="true"></div>
+              <div class="orb-glow" aria-hidden="true"></div>
+              <div class="orb-core" id="demoOrbBtn" role="button" tabindex="0" title="Click to simulate floating orb screen guidance">
+                <svg viewBox="0 0 64 64" width="58" height="58">
+                  <rect x="18" y="23" width="5.5" height="18" rx="2.75" fill="var(--accent)" />
+                  <rect x="29.25" y="13" width="5.5" height="38" rx="2.75" fill="#FFFFFF" />
+                  <rect x="40.5" y="20" width="5.5" height="24" rx="2.75" fill="#38BDF8" />
+                </svg>
+              </div>
+              <span class="sat-node n1">Voice: "Hey Chatbot"</span>
+              <span class="sat-node n2">Speaker Guide</span>
+              <span class="sat-node n3">Auto-Pause</span>
+            </div>
+            <p class="orb-caption" id="orbStatus">Click the Floating Orb above to simulate live viewport inspection</p>
+            <div class="orb-result hidden" id="orbResult"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Editorial Antigravity Bento Capabilities -->
+    <section id="capabilities" class="section">
       <div class="container">
-        <div class="section-head editorial-head">
-          <span class="eyebrow">Architecture</span>
-          <h2>Built like a quiet co-pilot. Protected from the ground up.</h2>
-          <p>Lightweight native clients on Windows and Android backed by stateless Gemini inference and encrypted on-device storage.</p>
+        <div class="editorial-head reveal-up">
+          <span class="eyebrow">Built for Speed &amp; Privacy</span>
+          <h2>One unified workflow across Windows Laptop and Android Phone.</h2>
+          <p>Permissions ask naturally at launch, Gemini keys stay isolated on Render, and local memory stays locked on your device.</p>
         </div>
 
         <div class="bento-grid">
-          <article class="bento-card span-6 featured-tile">
-            <div class="tile-kicker">Always-On Circular Orb</div>
-            <h3>Drags anywhere. Guides through your speakers.</h3>
-            <p>Docked cleanly in your corner, hovering above any browser tab or app. Ask <em>"Hey Chatbot, guide me"</em> to observe the active screen in memory and hear step-by-step instructions aloud — or get an immediate spoken offline notice if your network drops.</p>
-            <div class="pill-strip">
-              <span>1024x576 RAM-only frames</span>
-              <span>Sensitive-window auto-pause</span>
+          <article class="bento-card span-6 featured-bento reveal-up">
+            <div>
+              <div class="tile-kicker">2-Option Trigger System</div>
+              <h3>Continue with a trusted Link — or trigger any Installed App.</h3>
+              <p>Whenever you add a trigger, Hey Chatbot pops up two clean choices: bind an allowlisted HTTPS meeting/study URL with wakeup alarms, or pick directly from installed Windows executables and Android apps on your device.</p>
             </div>
-          </article>
-
-          <article class="bento-card span-6">
-            <div class="tile-kicker">Dual Trigger Engine</div>
-            <h3>Continue with a Link — or trigger any Installed App.</h3>
-            <p>Creating an action pops up two native paths: validate and schedule any trusted HTTPS meeting/study link, or pick directly from the installed applications on your phone or Windows PC to launch, speak, or set a reminder alarm.</p>
             <div class="pill-strip">
-              <span>Meet / Zoom / LeetCode</span>
+              <span>Meet / Zoom / Teams</span>
+              <span>LeetCode / Codeforces</span>
               <span>Installed Apps Discovery</span>
             </div>
           </article>
 
-          <article class="bento-card span-4">
-            <div class="tile-kicker">Zero Server Logs</div>
-            <h3>Local Memory &amp; Staff Notes</h3>
-            <p>Conversations, staff instructions, and monitored deadlines save locally inside SQLite, JSON, and Markdown files on your device.</p>
+          <article class="bento-card span-6 reveal-up">
+            <div>
+              <div class="tile-kicker">Zero-Bypass Security</div>
+              <h3>Locked from the outside. Verified on every startup.</h3>
+              <p>Guest bypasses are blocked (`403`), rate-limited PBKDF2-SHA256 password login pairs with native browser Google OAuth, and startup token checks verify every session before exposing local workspaces.</p>
+            </div>
+            <div class="pill-strip">
+              <span>PBKDF2 Password + Change UI</span>
+              <span>Google OAuth Browser Flow</span>
+              <span>Bearer Protected Routes</span>
+            </div>
           </article>
 
-          <article class="bento-card span-4">
-            <div class="tile-kicker">Hardened Auth</div>
-            <h3>Zero Bypass Protection</h3>
-            <p>Rate-limited login, PBKDF2-SHA256 passwords, Google OAuth browser flow, and startup session verification keep outsiders locked out.</p>
+          <article class="bento-card span-4 reveal-up">
+            <div>
+              <div class="tile-kicker">Local Storage Engine</div>
+              <h3>Zero Server Chat Logs</h3>
+              <p>Chats, staff instructions, and monitored notes save inside local SQLite, JSON, and Markdown files — automatically powering on-device create triggers.</p>
+            </div>
           </article>
 
-          <article class="bento-card span-4">
-            <div class="tile-kicker">Installers</div>
-            <h3>Windows &amp; Android Ready</h3>
-            <p>Automatic permissions requested once on app entry — zero exposed API keys or complex setup pages.</p>
+          <article class="bento-card span-4 reveal-up">
+            <div>
+              <div class="tile-kicker">On-Entry Onboarding</div>
+              <h3>Seamless Permissions</h3>
+              <p>Microphone, exact sleep alarm, and overlay permissions prompt cleanly when opening the app, removing manual settings pages and API fields.</p>
+            </div>
+          </article>
+
+          <article class="bento-card span-4 reveal-up">
+            <div>
+              <div class="tile-kicker">Direct Installers</div>
+              <h3>Windows &amp; Android Ready</h3>
+              <p>Grab the latest GitHub Actions builds built fresh from source on every release.</p>
+            </div>
             <div class="card-cta-row">
               <button class="btn btn-outline btn-sm" data-download="windows">Windows EXE</button>
               <button class="btn btn-outline btn-sm" data-download="android">Android APK</button>
@@ -178,16 +278,16 @@
       </div>
     </section>
 
-    <!-- Web Playground (Interactive Simulation & Live Backend) -->
-    <section id="interactive" class="section alt-bg">
+    <!-- Web App Playground (Preserving all app.js interactive bindings) -->
+    <section id="interactive" class="section surface-band">
       <div class="container">
-        <div class="section-head editorial-head">
-          <span class="eyebrow">Interactive Playground</span>
-          <h2>Test Local Analytics, Alarms &amp; Cloud Auth</h2>
-          <p>Explore how Hey Chatbot visualizes local browser storage, simulates Doze wakeup alarms, and connects to your Render auth server.</p>
+        <div class="editorial-head reveal-up">
+          <span class="eyebrow">Web App Workspace</span>
+          <h2>Interactive Analytics, Alarm Wakeup &amp; Google Auth Console</h2>
+          <p>Test local discussion analytics, simulate Doze alarm triggers, and sign into your Render backend right from the browser.</p>
         </div>
 
-        <div class="studio-shell">
+        <div class="studio-shell reveal-up">
           <div class="studio-tabs" role="tablist">
             <button class="tab-btn active" data-tab="charts">Local Discussions &amp; Charts</button>
             <button class="tab-btn" data-tab="alarms">Sleep-Wake Alarm</button>
@@ -233,7 +333,7 @@
                   <label>Notes / Summary
                     <textarea id="discNotes" rows="3" placeholder="Stored only in local browser storage..."></textarea>
                   </label>
-                  <button type="submit" class="btn btn-primary btn-pill">Save Locally &amp; Update Charts</button>
+                  <button type="submit" class="btn btn-accent-solid btn-pill">Save Locally &amp; Update Charts</button>
                 </form>
                 <div id="discussionList" class="disc-list"></div>
               </div>
@@ -246,7 +346,7 @@
               <div class="alarm-head">
                 <div>
                   <h4>Phone Sleep / Doze Wakeup Simulator</h4>
-                  <p>Previews verified meeting link extraction and exact-alarm wakeup behavior.</p>
+                  <p class="muted">Previews verified meeting link extraction and exact-alarm wakeup behavior.</p>
                 </div>
                 <span class="status-pill" id="alarmState">Standby</span>
               </div>
@@ -263,7 +363,7 @@
                 </label>
               </div>
               <div class="alarm-actions">
-                <button class="btn btn-primary btn-pill" id="triggerAlarmBtn">Simulate 3s Wakeup Alarm</button>
+                <button class="btn btn-accent-solid btn-pill" id="triggerAlarmBtn">Simulate 3s Wakeup Alarm</button>
                 <button class="btn btn-outline btn-pill hidden" id="dismissAlarmBtn">Dismiss Alarm</button>
               </div>
               <div class="alarm-banner hidden" id="alarmBanner"></div>
@@ -284,15 +384,15 @@
                     <input type="email" id="authEmail" placeholder="yaswanth@example.com" required />
                   </label>
                   <label>Password (min 8 chars)
-                    <input type="password" id="authPassword" placeholder="••••••••" />
+                    <input type="password" id="authPassword" placeholder="Enter password" />
                   </label>
                   <label>Display Name
                     <input type="text" id="authDisplayName" placeholder="Yaswanth T" />
                   </label>
                   <div class="alarm-actions">
-                    <button type="submit" class="btn btn-primary btn-pill" data-auth-action="signup">Create Account</button>
-                    <button type="button" class="btn btn-secondary btn-pill" id="authLoginBtn">Sign In</button>
-                    <button type="button" class="btn btn-outline btn-pill" id="authGoogleBtn">G Continue with Google</button>
+                    <button type="submit" class="btn btn-accent-solid btn-pill" data-auth-action="signup">Create Account</button>
+                    <button type="button" class="btn btn-ink btn-pill" id="authLoginBtn">Sign In</button>
+                    <button type="button" class="btn btn-outline btn-pill" id="authGoogleBtn">Continue with Google</button>
                     <button type="button" class="btn btn-outline btn-pill hidden" id="authSaveProfileBtn">Save Profile</button>
                     <button type="button" class="btn btn-outline btn-pill hidden" id="authLogoutBtn">Logout</button>
                   </div>
@@ -303,7 +403,7 @@
                 <h3 id="previewName">Guest Session</h3>
                 <p class="muted" id="previewMeta">Sign in with password or Google OAuth</p>
                 <div class="chip-row">
-                  <span class="chip">Accent: <code id="previewColorCode">#10B981</code></span>
+                  <span class="chip">Accent: <code id="previewColorCode">#3279F9</code></span>
                   <span class="chip" id="previewDbChip">DB: Checking...</span>
                 </div>
               </div>
@@ -316,14 +416,14 @@
     <!-- Live Backend Status Checker -->
     <section id="backend" class="section">
       <div class="container">
-        <div class="card backend-card">
+        <div class="card backend-card reveal-up">
           <div class="alarm-head">
             <div>
               <span class="eyebrow">Live Diagnostics</span>
-              <h2>Render Cloud Health</h2>
-              <p>Inspect live deployment telemetry via <code>GET /health</code>.</p>
+              <h2>Render Cloud Telemetry</h2>
+              <p class="muted">Inspect live deployment status and SQLite/OAuth readiness via <code>GET /health</code>.</p>
             </div>
-            <button class="btn btn-primary btn-pill" id="checkBackendBtn">Verify /health</button>
+            <button class="btn btn-ink btn-pill" id="checkBackendBtn">Verify /health</button>
           </div>
           <div class="backend-controls">
             <input type="url" id="backendUrlInput" placeholder="https://hey-chatbot-backend.onrender.com" />
@@ -336,8 +436,8 @@
 
   <footer class="footer">
     <div class="container footer-inner">
-      <span>Hey Chatbot • Designed for Windows, Android &amp; Render Cloud</span>
-      <span><a href="https://github.com/TalupulaYaswanth/Hey_Chatbot" target="_blank" rel="noopener">View Source on GitHub</a></span>
+      <span>Hey Chatbot • Antigravity-Inspired Web Portal for Windows &amp; Android</span>
+      <span><a href="https://github.com/TalupulaYaswanth/Hey_Chatbot" target="_blank" rel="noopener">View Repository on GitHub</a></span>
     </div>
   </footer>
 
@@ -348,19 +448,19 @@
         <h3 id="modalTitle">Preparing Download...</h3>
         <button class="close-btn" id="closeModalBtn" aria-label="Close">&times;</button>
       </div>
-      <p id="modalDesc"></p>
+      <p id="modalDesc" class="muted"></p>
       <div class="progress-track">
         <div class="progress-fill" id="progressFill"></div>
       </div>
-      <p class="muted" id="modalProgressText">Connecting to release server...</p>
-      <div class="modal-actions">
-        <a class="btn btn-primary btn-pill" id="directDownloadLink" href="#" target="_blank" rel="noopener">Start Direct Download</a>
-        <a class="btn btn-outline btn-pill" href="https://github.com/TalupulaYaswanth/Hey_Chatbot/actions" target="_blank" rel="noopener">View CI Builds</a>
+      <p class="muted" id="modalProgressText">Connecting to release stream...</p>
+      <p class="install-note" id="installNote"></p>
+      <div class="modal-footer">
+        <a id="directDownloadLink" class="btn btn-accent-solid btn-pill" href="#" target="_blank" rel="noopener">Start Direct Download</a>
       </div>
-      <div class="install-note" id="installNote"></div>
     </div>
   </div>
 
   <script src="app.js"></script>
+  <script src="motion.js"></script>
 </body>
 </html>
