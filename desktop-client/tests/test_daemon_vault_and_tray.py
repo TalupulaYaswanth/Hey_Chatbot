@@ -295,6 +295,8 @@ class TestMeetingDaemonAndKillSwitch(unittest.TestCase):
 
             vault.set_secret(KEY_HTTP_API_URL, "https://hey-chatbot-backend.onrender.com")
             self.assertIsNone(client.current_session_profile())
+            with self.assertRaises(ValueError):
+                client.continue_with_google("attacker@gmail.com", "Bypass Attempt")
 
             fake_exchange = {
                 "sessionToken": "hdr.sig",

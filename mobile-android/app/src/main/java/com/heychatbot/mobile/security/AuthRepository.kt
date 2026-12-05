@@ -178,6 +178,10 @@ class AuthRepository(private val vault: SecureVault) {
     }
 
     fun continueWithGoogle(email: String, displayName: String = ""): Result<MobileUserSession> = runCatching {
+        val base = vault.getHttpApiUrl()
+        if (base.startsWith("https://")) {
+            error("Use Google Sign-In in your browser to authenticate.")
+        }
         val cleanEmail = email.trim().lowercase()
         require(EMAIL_REGEX.matches(cleanEmail)) { "Enter a valid Google email" }
 
@@ -312,6 +316,57 @@ class AuthRepository(private val vault: SecureVault) {
         vault.saveAccountsJson(accounts.toString())
         vault.saveSession(current.userId, current.email, cleanName, current.sessionToken, current.authProvider)
         current.copy(displayName = cleanName)
+    }
+
+    fun verifySessionWithServer(): Boolean {
+        val current = currentSession() ?: return false
+        val base = vault.getHttpApiUrl().takeIf { it.startsWith("https://") } ?: return true
+        if (current.sessionToken.startsWith("local.")) {
+            vault.logoutSession()
+            return false
+        }
+        val req = Request.Builder()
+            .url("$base/auth/profile")
+            .addHeader("Authorization", "Bearer ${current.sessionToken}")
+            .get()
+            .build()
+        return runCatching {
+            httpClient.newCall(req).execute().use { resp ->
+                if (resp.code == 401 || resp.code == 403 || resp.code == 404) {
+                    vault.logoutSession()
+                    return false
+                }
+                if (resp.isSuccessful) {
+                    val parsed = runCatching { JSONObject(resp.body?.string().orEmpty()) }.getOrNull()
+                    val profile = parsed?.optJSONObject("profile")
+                    if (profile != null) {
+                        vault.saveSession(
+                            profile.optString("userId", current.userId),
+                            profile.optString("email", current.email),
+                            profile.optString("displayName", current.displayName),
+                            current.sessionToken,
+                            profile.optString("authProvider", current.authProvider),
+                        )
+                    }
+                }
+                true
+            }
+        }.getOrElse { true }
+    }
+
+    fun changePassword(currentPassword: String, newPassword: String): Result<Unit> = runCatching {
+        val current = currentSession() ?: error("Not signed in")
+        require(newPassword.length >= 8) { "New password must be at least 8 characters" }
+        val base = vault.getHttpApiUrl().takeIf { it.startsWith("https://") }
+            ?: error("Render server URL is not configured")
+        sendJson(
+            "POST",
+            "$base/auth/change-password",
+            JSONObject()
+                .put("currentPassword", currentPassword)
+                .put("newPassword", newPassword),
+            bearerToken = current.sessionToken,
+        )
     }
 
     fun logout() {

@@ -94,8 +94,21 @@ class TestRenderBackend(unittest.TestCase):
         self.assertEqual(req_reset.status_code, 200)
         self.assertTrue(req_reset.json()["accepted"])
 
+    def _signup_token(self, user_id: str) -> str:
+        res = self.client.post(
+            "/auth/signup",
+            json={
+                "userId": user_id,
+                "email": f"{user_id}@example.com",
+                "password": "StrongPassword123!",
+                "displayName": user_id,
+            },
+        )
+        self.assertEqual(res.status_code, 201)
+        return str(res.json()["sessionToken"])
+
     def test_websocket_ping_and_rejected_without_auth(self) -> None:
-        token = issue_signed_token("render-client")
+        token = self._signup_token("render-client")
         with self.client.websocket_connect(
             "/ws",
             headers={"Authorization": f"Bearer {token}"},
@@ -104,6 +117,14 @@ class TestRenderBackend(unittest.TestCase):
             reply = ws.receive_json()
             self.assertEqual(reply["action"], "pong")
 
+        ghost_token = issue_signed_token("nonexistent-ghost")
+        with self.assertRaises(Exception):
+            with self.client.websocket_connect(
+                "/ws",
+                headers={"Authorization": f"Bearer {ghost_token}"},
+            ):
+                pass
+
     def test_gmail_webhook_requires_auth_and_redacts_otp(self) -> None:
         unauth = self.client.post(
             "/gmail-webhook",
@@ -111,7 +132,7 @@ class TestRenderBackend(unittest.TestCase):
         )
         self.assertEqual(unauth.status_code, 401)
 
-        token = issue_signed_token("webhook-client")
+        token = self._signup_token("webhook-client")
         with patch.dict(os.environ, {"GEMINI_API_KEY": ""}, clear=False):
             ok = self.client.post(
                 "/gmail-webhook",
@@ -129,7 +150,7 @@ class TestRenderBackend(unittest.TestCase):
         self.assertEqual(triage["meetingUrl"], "https://meet.google.com/abc-defg-hij")
 
     def test_vertex_aq_key_uses_render_proxy_and_never_leaks_key(self) -> None:
-        token = issue_signed_token("vertex-client")
+        token = self._signup_token("vertex-client")
         with patch.dict(os.environ, {"GEMINI_API_KEY": "AQ.TestFake"}, clear=False):
             with self.client.websocket_connect(
                 "/ws",
@@ -208,7 +229,7 @@ class TestRenderBackend(unittest.TestCase):
                 self.assertEqual(bad.status_code, 401)
 
     def test_ai_chat_returns_structured_mobile_action_triggers(self) -> None:
-        token = issue_signed_token("mobile-user")
+        token = self._signup_token("mobile-user")
         with patch.dict(os.environ, {"GEMINI_API_KEY": ""}, clear=False):
             res = self.client.post(
                 "/ai/chat",
@@ -221,23 +242,21 @@ class TestRenderBackend(unittest.TestCase):
         self.assertIn("schedule_test_alarm", types_returned)
         self.assertIn("open_url", types_returned)
 
-    def test_device_session_token_works_with_ai_chat(self) -> None:
-        dev = self.client.post("/auth/device-session", json={"deviceLabel": "android"})
-        self.assertEqual(dev.status_code, 200)
-        tok = dev.json()["sessionToken"]
-        with patch.dict(os.environ, {"GEMINI_API_KEY": ""}, clear=False):
-            res = self.client.post(
-                "/ai/chat",
-                headers={"Authorization": f"Bearer {tok}"},
-                json={"prompt": "Start floating orb"},
-            )
-        self.assertEqual(res.status_code, 200)
-        self.assertIn("start_orb", {a["type"] for a in res.json()["actions"]})
+    def test_unauthenticated_device_session_and_ghost_tokens_blocked(self) -> None:
+        dev = self.client.post("/auth/device-session", json={"deviceLabel": "outsider"})
+        self.assertEqual(dev.status_code, 403)
 
-    def test_discussions_crud_and_meetings_triage_persist_in_db(self) -> None:
-        dev = self.client.post("/auth/device-session", json={"deviceLabel": "webportal"})
-        self.assertEqual(dev.status_code, 200)
-        headers = {"Authorization": f"Bearer {dev.json()['sessionToken']}"}
+        ghost = issue_signed_token("unregistered-user")
+        res = self.client.post(
+            "/ai/chat",
+            headers={"Authorization": f"Bearer {ghost}"},
+            json={"prompt": "Start floating orb"},
+        )
+        self.assertEqual(res.status_code, 404)
+
+    def test_discussions_crud_and_meetings_triage_require_authenticated_user(self) -> None:
+        token = self._signup_token("webportal-user")
+        headers = {"Authorization": f"Bearer {token}"}
 
         created = self.client.post(
             "/discussions",
@@ -347,8 +366,8 @@ class TestRenderBackend(unittest.TestCase):
             self.assertEqual(m_cb.status_code, 200)
             self.assertIn("heychatbot://auth-callback?code=", m_cb.text)
 
-    def test_hey_chatbot_wake_greeting_and_stateless_chat(self) -> None:
-        token = issue_signed_token("wake-user")
+    def test_hey_chatbot_wake_greeting_and_password_setup(self) -> None:
+        token = self._signup_token("wake-user")
         wake = self.client.post(
             "/ai/chat",
             headers={"Authorization": f"Bearer {token}"},
@@ -358,6 +377,18 @@ class TestRenderBackend(unittest.TestCase):
         self.assertEqual(wake.json()["source"], "wake-greeting")
         self.assertIn("Hey Chatbot", wake.json()["reply"])
         self.assertEqual(self.client.get("/discussions", headers={"Authorization": f"Bearer {token}"}).json()["discussions"], [])
+
+        chg = self.client.post(
+            "/auth/change-password",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"currentPassword": "StrongPassword123!", "newPassword": "UpdatedPassword456!"},
+        )
+        self.assertEqual(chg.status_code, 200)
+        login_ok = self.client.post(
+            "/auth/login",
+            json={"identifier": "wake-user", "password": "UpdatedPassword456!"},
+        )
+        self.assertEqual(login_ok.status_code, 200)
 
 
 if __name__ == "__main__":

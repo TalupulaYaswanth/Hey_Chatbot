@@ -418,7 +418,9 @@ class AuthClient:
         display_name: str = "",
         id_token_str: str = "",
     ) -> UserProfile:
-        """Sign in or register seamlessly via Google email without needing a password."""
+        """Sign in or register seamlessly via Google OAuth ID token."""
+        if self._http_base_url() and not id_token_str:
+            raise ValueError("Google Sign-In must be completed via browser OAuth or verified ID token.")
         clean_email = email.strip().lower()
         if not _RE_EMAIL.match(clean_email):
             raise ValueError("Valid Google email is required.")
@@ -558,6 +560,45 @@ class AuthClient:
             conn.commit()
         return profile
 
+    def verify_session(self) -> UserProfile | None:
+        """Verify stored session token against Render /auth/profile and revoke if invalid."""
+        profile = self.current_session_profile()
+        if profile is None:
+            return None
+        base = self._http_base_url()
+        if not base:
+            return profile
+        token = self.vault.get_secret(KEY_SESSION_TOKEN) or ""
+        if not token or token.startswith("local."):
+            self.logout()
+            return None
+        try:
+            res = self._http_json("GET", "/auth/profile", bearer_token=token)
+            updated = self._profile_from_api_dict(res["profile"])
+            updated.avatar_path = profile.avatar_path
+            self._upsert_local_profile(updated, None, preserve_password=True)
+            return updated
+        except ValueError:
+            self.logout()
+            return None
+        except Exception:
+            return profile
+
+    def change_password(self, current_password: str, new_password: str) -> None:
+        """Set or update the signed-in user's account password on Render."""
+        if len(new_password) < 8:
+            raise ValueError("New password must be at least 8 characters.")
+        token = self.vault.get_secret(KEY_SESSION_TOKEN) or ""
+        if self._http_base_url():
+            if not token or token.startswith("local."):
+                raise ValueError("Please sign in first.")
+            self._http_json(
+                "POST",
+                "/auth/change-password",
+                {"currentPassword": current_password, "newPassword": new_password},
+                bearer_token=token,
+            )
+
     def logout(self) -> None:
         self.vault.clear_session()
 
@@ -582,16 +623,10 @@ class AuthClient:
             }
         token = self.vault.get_secret(KEY_SESSION_TOKEN) or ""
         if not token or token.startswith("local."):
-            try:
-                dev = self._http_json("POST", "/auth/device-session", {"deviceLabel": "desktop"})
-                token = str(dev.get("sessionToken") or "")
-            except Exception:
-                token = ""
-        if not token:
             return {
-                "reply": "Hey Chatbot saved this locally on your laptop. Connect online anytime for Gemini AI.",
+                "reply": "Please sign in with your account password or Google Sign-In to query cloud AI.",
                 "actions": [{"type": "save_discussion", "label": "Save Note Locally", "target": clean_prompt[:120]}],
-                "source": "offline-local",
+                "source": "auth-required",
             }
         try:
             return self._http_json(

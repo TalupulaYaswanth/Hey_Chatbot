@@ -58,20 +58,6 @@
     currentProfile = null;
   }
 
-  const ensureSessionToken = async () => {
-    if (sessionToken) return sessionToken;
-    const res = await fetch(`${resolveApiBase()}/auth/device-session`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ deviceLabel: "webportal" })
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    sessionToken = data.sessionToken || "";
-    if (sessionToken) sessionStorage.setItem(TOKEN_KEY, sessionToken);
-    return sessionToken;
-  };
-
   // Theme swatches
   const swatches = document.querySelectorAll(".swatch");
   const applyAccent = (hex) => {

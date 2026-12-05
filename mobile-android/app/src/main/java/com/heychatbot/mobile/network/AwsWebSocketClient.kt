@@ -107,23 +107,6 @@ class AwsWebSocketClient(
         return socket.send(body)
     }
 
-    fun fetchDeviceSessionToken(backendHttpUrl: String, label: String = "android"): String? {
-        val base = deriveHttpBaseUrl(backendHttpUrl) ?: return null
-        val reqBody = JSONObject().put("deviceLabel", label).toString()
-            .toRequestBody("application/json".toMediaType())
-        val req = Request.Builder()
-            .url("$base/auth/device-session")
-            .post(reqBody)
-            .build()
-        return runCatching {
-            httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return null
-                val raw = resp.body?.string().orEmpty()
-                JSONObject(raw).optString("sessionToken").takeIf { it.isNotBlank() }
-            }
-        }.getOrNull()
-    }
-
     fun sendAiChat(
         backendHttpUrl: String,
         authToken: String,
@@ -145,18 +128,15 @@ class AwsWebSocketClient(
                 reply = "Unable to reach backend service.",
                 error = "Missing backend URL",
             )
-        var bearer = when {
+        val bearer = when {
             authToken.startsWith("local.") -> ""
             authToken.contains(".") -> authToken
             authToken.isNotBlank() -> createSignedBearerToken(authToken, subject = "android-${Build.MODEL}")
             else -> ""
         }
         if (bearer.isBlank()) {
-            bearer = fetchDeviceSessionToken(base).orEmpty()
-        }
-        if (bearer.isBlank()) {
             return AssistantChatResponse(
-                reply = "Could not authorize with Render backend.",
+                reply = "Sign in required to use cloud AI. Local saves still work on your phone.",
                 error = "Missing auth token",
             )
         }
@@ -186,11 +166,8 @@ class AwsWebSocketClient(
         }
 
         return runCatching {
-            postWith(bearer) ?: run {
-                val fresh = fetchDeviceSessionToken(base)
-                    ?: return@run AssistantChatResponse(reply = "Session expired.", error = "Unauthorized")
-                postWith(fresh) ?: AssistantChatResponse(reply = "Unauthorized on Render.", error = "Unauthorized")
-            }
+            postWith(bearer)
+                ?: AssistantChatResponse(reply = "Session expired — please sign in again.", error = "Unauthorized")
         }.getOrElse { err ->
             AssistantChatResponse(
                 reply = "Could not reach Render AI server: ${err.message ?: "network error"}",

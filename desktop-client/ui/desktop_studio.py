@@ -1312,7 +1312,62 @@ class HeyChatbotDesktopStudio:
                     pady=8,
                 ).pack(anchor="e", pady=(6, 0))
 
+                pw_card = tk.Frame(
+                    content,
+                    bg=CARD_BG,
+                    padx=18,
+                    pady=14,
+                    highlightbackground=BORDER_COLOR,
+                    highlightthickness=1,
+                )
+                pw_card.pack(fill="x", pady=(12, 0))
+                tk.Label(
+                    pw_card,
+                    text="Account Password Security",
+                    font=("Segoe UI", 12, "bold"),
+                    bg=CARD_BG,
+                    fg=FG_PRIMARY,
+                ).pack(anchor="w", pady=(0, 6))
+                cur_pw_v = tk.StringVar()
+                new_pw_v = tk.StringVar()
+                if profile.auth_provider != "google":
+                    tk.Label(pw_card, text="Current Password:", bg=CARD_BG, fg=FG_MUTED, font=("Segoe UI", 8, "bold")).pack(anchor="w")
+                    tk.Entry(pw_card, textvariable=cur_pw_v, bg=INPUT_BG, fg=FG_PRIMARY, relief="flat", show="*").pack(fill="x", ipady=4, pady=(2, 6))
+                tk.Label(pw_card, text="New Account Password (min 8 chars):", bg=CARD_BG, fg=FG_MUTED, font=("Segoe UI", 8, "bold")).pack(anchor="w")
+                tk.Entry(pw_card, textvariable=new_pw_v, bg=INPUT_BG, fg=FG_PRIMARY, relief="flat", show="*").pack(fill="x", ipady=4, pady=(2, 8))
+
+                def _save_account_password() -> None:
+                    try:
+                        self.auth_client.change_password(cur_pw_v.get(), new_pw_v.get())
+                        cur_pw_v.set("")
+                        new_pw_v.set("")
+                        messagebox.showinfo(
+                            "Password Saved",
+                            "Account password updated. You can sign in using your Email/User ID & Password.",
+                        )
+                    except Exception as exc:
+                        messagebox.showerror("Password Update Failed", str(exc))
+
+                tk.Button(
+                    pw_card,
+                    text="Set / Update Account Password",
+                    command=_save_account_password,
+                    bg=ACCENT_BLUE,
+                    fg="#082F49",
+                    relief="flat",
+                    font=("Segoe UI", 9, "bold"),
+                    padx=14,
+                    pady=7,
+                ).pack(anchor="e")
+
         _render_content()
+
+        def _verify_session_bg() -> None:
+            verified = self.auth_client.verify_session()
+            if verified is None:
+                self.root.after(0, _logout)
+
+        threading.Thread(target=_verify_session_bg, daemon=True).start()
         if not self.vault.get_secret(KEY_LAUNCH_PERMISSIONS_PROMPTED):
             self.root.after(200, lambda: self._prompt_entry_permissions_modal(profile))
 
@@ -1323,7 +1378,7 @@ class HeyChatbotDesktopStudio:
         accent = self._accent()
         modal = tk.Toplevel(self.root)
         modal.title("Allow Hey Chatbot Permissions")
-        modal.geometry("470x295")
+        modal.geometry("460x220")
         modal.configure(bg=SIDEBAR_BG)
         modal.transient(self.root)
         modal.grab_set()
@@ -1335,42 +1390,28 @@ class HeyChatbotDesktopStudio:
             font=("Segoe UI", 14, "bold"),
             bg=SIDEBAR_BG,
             fg=FG_PRIMARY,
-        ).pack(anchor="w", padx=20, pady=(18, 4))
+        ).pack(anchor="w", padx=20, pady=(18, 6))
+        acct_label = profile.email or profile.user_id
         tk.Label(
             modal,
-            text="Hey Chatbot requests permission for Microphone (voice wake-word), Desktop Meeting Alarms, and Gmail & Google Calendar for your email.",
+            text=f"Hey Chatbot requests permission for Microphone (voice wake-word), Desktop Meeting Alarms, and Gmail & Google Calendar for {acct_label}.",
             font=("Segoe UI", 9),
             bg=SIDEBAR_BG,
             fg=FG_MUTED,
-            wraplength=430,
+            wraplength=420,
             justify="left",
-        ).pack(anchor="w", padx=20, pady=(0, 12))
-
-        email_v = tk.StringVar(value=profile.email or (self.vault.get_secret(KEY_USER_EMAIL) or ""))
-        tk.Label(
-            modal,
-            text="Email ID for Gmail & Google Calendar Permissions:",
-            font=("Segoe UI", 8, "bold"),
-            bg=SIDEBAR_BG,
-            fg=FG_PRIMARY,
-        ).pack(anchor="w", padx=20, pady=(0, 4))
-        tk.Entry(modal, textvariable=email_v, bg=INPUT_BG, fg=FG_PRIMARY, relief="flat").pack(
-            fill="x", padx=20, ipady=6
-        )
+        ).pack(anchor="w", padx=20, pady=(0, 14))
 
         btn_bar = tk.Frame(modal, bg=SIDEBAR_BG)
-        btn_bar.pack(fill="x", padx=20, pady=18)
+        btn_bar.pack(fill="x", padx=20, pady=10)
 
         def _skip() -> None:
             self.vault.set_secret(KEY_LAUNCH_PERMISSIONS_PROMPTED, "skipped")
             modal.destroy()
 
         def _allow() -> None:
-            clean_email = email_v.get().strip().lower()
-            if "@" not in clean_email:
-                messagebox.showwarning("Email Required", "Please enter your valid email ID.")
-                return
-            self.vault.set_secret(KEY_USER_EMAIL, clean_email)
+            if profile.email:
+                self.vault.set_secret(KEY_USER_EMAIL, profile.email)
             self.vault.set_secret(KEY_LAUNCH_PERMISSIONS_PROMPTED, "granted")
             modal.destroy()
 

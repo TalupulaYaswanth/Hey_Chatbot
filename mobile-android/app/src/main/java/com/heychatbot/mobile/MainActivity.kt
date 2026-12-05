@@ -865,6 +865,11 @@ private fun AuthenticatedDrawerWorkspace(
     }
 
     LaunchedEffect(session.userId) {
+        val valid = withContext(Dispatchers.IO) { authRepo.verifySessionWithServer() }
+        if (!valid) {
+            onLoggedOut()
+            return@LaunchedEffect
+        }
         if (!vault.hasPromptedLaunchPermissions()) {
             vault.markLaunchPermissionsPrompted()
             val toRequest = mutableListOf<String>()
@@ -1083,42 +1088,28 @@ private fun AuthenticatedDrawerWorkspace(
                             val resolvedTok = vault.getWsAuthToken()?.takeIf { it.isNotBlank() }
                                 ?: vault.getSessionToken()
                                 ?: ""
-                            if (!emergencyMuted && resolvedWs.isNotBlank()) {
-                                scope.launch {
-                                    val tok = if (resolvedTok.isBlank() || resolvedTok.startsWith("local.")) {
-                                        withContext(Dispatchers.IO) {
-                                            AwsWebSocketClient({}, {}, {}, {})
-                                                .fetchDeviceSessionToken(vault.getHttpApiUrl())
-                                        }.orEmpty()
-                                    } else {
-                                        resolvedTok
-                                    }
-                                    if (tok.isNotBlank()) {
-                                        onConnectRequested(
-                                            resolvedWs,
-                                            tok,
-                                            { status = it },
-                                            { alerts.add(0, it) },
-                                            { list ->
-                                                meetings.clear()
-                                                meetings.addAll(list)
-                                            },
-                                            { reply ->
-                                                chatFeed.add(
-                                                    ChatEntry(
-                                                        isUser = false,
-                                                        text = reply.reply,
-                                                        actions = reply.actions,
-                                                    )
-                                                )
-                                            },
+                            if (!emergencyMuted && resolvedWs.isNotBlank() && resolvedTok.isNotBlank() && !resolvedTok.startsWith("local.")) {
+                                onConnectRequested(
+                                    resolvedWs,
+                                    resolvedTok,
+                                    { status = it },
+                                    { alerts.add(0, it) },
+                                    { list ->
+                                        meetings.clear()
+                                        meetings.addAll(list)
+                                    },
+                                    { reply ->
+                                        chatFeed.add(
+                                            ChatEntry(
+                                                isUser = false,
+                                                text = reply.reply,
+                                                actions = reply.actions,
+                                            )
                                         )
-                                    } else {
-                                        status = "Offline / Ready locally"
-                                    }
-                                }
+                                    },
+                                )
                             } else {
-                                status = "Offline / Ready locally"
+                                status = "Sign in required for cloud sync"
                             }
                         },
                         onDisconnect = onDisconnectRequested,
@@ -1685,6 +1676,8 @@ private fun ProfileCustomizeTab(
     var displayName by remember { mutableStateOf(session.displayName) }
     var activeProfile by remember { mutableStateOf(prefs.activeProfile) }
     var accentHex by remember { mutableStateOf(prefs.accentColorHex) }
+    var currentPw by remember { mutableStateOf("") }
+    var newPw by remember { mutableStateOf("") }
     var message by remember { mutableStateOf<String?>(null) }
 
     LazyColumn(
@@ -1806,6 +1799,50 @@ private fun ProfileCustomizeTab(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
             ) { Text("Save Profile & Theme Colors", fontWeight = FontWeight.Bold) }
+        }
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF0F172A)),
+                border = BorderStroke(1.dp, Color(0xFF263449)),
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Account Password Security", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    if (session.authProvider != "google") {
+                        OutlinedTextField(
+                            value = currentPw,
+                            onValueChange = { currentPw = it },
+                            label = { Text("Current Password") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    OutlinedTextField(
+                        value = newPw,
+                        onValueChange = { newPw = it },
+                        label = { Text("New Account Password (min 8 chars)") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                val res = withContext(Dispatchers.IO) { authRepo.changePassword(currentPw, newPw) }
+                                res.onSuccess {
+                                    currentPw = ""
+                                    newPw = ""
+                                    message = "Account password saved. You can sign in using your User ID/Email & Password."
+                                }.onFailure { err ->
+                                    message = err.message
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                    ) { Text("Set / Update Account Password") }
+                }
+            }
         }
         item {
             OutlinedButton(

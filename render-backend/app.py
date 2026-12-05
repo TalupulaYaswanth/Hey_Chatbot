@@ -568,6 +568,20 @@ def create_app(db_path: Path | None = None) -> FastAPI:
     resolved_db = db_path or (_default_data_dir() / "heychatbot_render.db")
     store = RenderStateStore(resolved_db)
     hub = ConnectionHub()
+    rate_buckets: dict[str, list[float]] = {}
+
+    def _enforce_rate_limit(request: Request, bucket: str, limit: int = 20, window_secs: int = 300) -> None:
+        client_ip = (
+            (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+            or (request.client.host if request.client else "unknown")
+        )
+        key = f"{bucket}:{client_ip}"
+        now_ts = time.time()
+        kept = [t for t in rate_buckets.get(key, []) if now_ts - t < window_secs]
+        if len(kept) >= limit:
+            raise HTTPException(status_code=429, detail="Too many authentication attempts. Please wait a few minutes.")
+        kept.append(now_ts)
+        rate_buckets[key] = kept
 
     @contextlib.asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -660,7 +674,8 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         return FileResponse(js_file, media_type="application/javascript")
 
     @app.post("/auth/signup", status_code=201)
-    async def signup(body: dict[str, Any]) -> dict[str, Any]:
+    async def signup(request: Request, body: dict[str, Any]) -> dict[str, Any]:
+        _enforce_rate_limit(request, "signup", limit=15, window_secs=300)
         user_id = str(body.get("userId") or "").strip()
         email = str(body.get("email") or "").strip().lower()
         password = str(body.get("password") or "")
@@ -697,7 +712,8 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         return {"sessionToken": token, "profile": _sanitize_profile(item)}
 
     @app.post("/auth/login")
-    async def login(body: dict[str, Any]) -> dict[str, Any]:
+    async def login(request: Request, body: dict[str, Any]) -> dict[str, Any]:
+        _enforce_rate_limit(request, "login", limit=20, window_secs=300)
         identifier = str(body.get("identifier") or body.get("email") or body.get("userId") or "").strip()
         password = str(body.get("password") or "")
         if not identifier or not password:
@@ -915,16 +931,32 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         return {"sessionToken": rec["session_token"], "profile": _sanitize_profile(user_item)}
 
     @app.post("/auth/device-session")
-    async def device_session(body: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Issue a scoped assistant session token for mobile/desktop offline or Google-email clients."""
-        label = str((body or {}).get("deviceLabel") or "mobile")
-        safe_label = re.sub(r"[^a-zA-Z0-9_-]", "", label)[:16] or "mobile"
-        guest_id = f"guest_{safe_label}_{secrets.token_hex(4)}"
-        token = issue_signed_token(user_id=guest_id)
-        return {"sessionToken": token, "subject": guest_id, "scope": "assistant"}
+    async def device_session() -> dict[str, Any]:
+        """Reject unauthenticated guest session minting so outsiders cannot bypass login."""
+        raise HTTPException(
+            status_code=403,
+            detail="Authentication required: please sign in with your account password or Google Sign-In.",
+        )
+
+    @app.post("/auth/change-password")
+    async def change_password(request: Request, body: dict[str, Any]) -> dict[str, Any]:
+        user_item = _require_session_user(request, store)
+        new_password = str(body.get("newPassword") or "")
+        current_password = str(body.get("currentPassword") or "")
+        if len(new_password) < 8:
+            raise HTTPException(status_code=400, detail="New password must be at least 8 characters")
+        existing_hash = user_item.get("passwordHash")
+        if existing_hash:
+            if not current_password or not verify_password(current_password, str(existing_hash)):
+                raise HTTPException(status_code=401, detail="Current password is incorrect")
+        user_item["passwordHash"] = hash_password(new_password)
+        user_item["updatedAt"] = int(time.time())
+        store.upsert_user(user_item)
+        return {"updated": True, "message": "Account password saved."}
 
     @app.post("/auth/reset-password/request")
-    async def reset_request(body: dict[str, Any]) -> dict[str, Any]:
+    async def reset_request(request: Request, body: dict[str, Any]) -> dict[str, Any]:
+        _enforce_rate_limit(request, "reset", limit=12, window_secs=300)
         email = str(body.get("email") or "").strip().lower()
         if not _RE_EMAIL.match(email):
             raise HTTPException(status_code=400, detail="Valid email required")
@@ -1006,8 +1038,8 @@ def create_app(db_path: Path | None = None) -> FastAPI:
 
     @app.get("/discussions")
     async def list_discussions(request: Request) -> dict[str, Any]:
-        claims = _require_bearer_claims(request)
-        uid = str(claims["sub"])
+        user_item = _require_session_user(request, store)
+        uid = str(user_item["userId"])
         return {
             "discussions": store.list_discussions(uid),
             "analytics": store.get_discussion_analytics(uid),
@@ -1015,8 +1047,8 @@ def create_app(db_path: Path | None = None) -> FastAPI:
 
     @app.post("/discussions", status_code=201)
     async def create_discussion(request: Request, body: dict[str, Any]) -> dict[str, Any]:
-        claims = _require_bearer_claims(request)
-        uid = str(claims["sub"])
+        user_item = _require_session_user(request, store)
+        uid = str(user_item["userId"])
         title = str(body.get("title") or "").strip()
         if not title:
             raise HTTPException(status_code=400, detail="Discussion title is required")
@@ -1030,8 +1062,8 @@ def create_app(db_path: Path | None = None) -> FastAPI:
 
     @app.delete("/discussions/{discussion_id}")
     async def delete_discussion(request: Request, discussion_id: str) -> dict[str, Any]:
-        claims = _require_bearer_claims(request)
-        uid = str(claims["sub"])
+        user_item = _require_session_user(request, store)
+        uid = str(user_item["userId"])
         deleted = store.delete_discussion(uid, discussion_id)
         if not deleted:
             raise HTTPException(status_code=404, detail="Discussion not found")
@@ -1042,21 +1074,19 @@ def create_app(db_path: Path | None = None) -> FastAPI:
 
     @app.get("/meetings")
     async def get_meetings(request: Request) -> dict[str, Any]:
-        _require_bearer_claims(request)
+        _require_session_user(request, store)
         tz = ZoneInfo(os.environ.get("CALENDAR_TIMEZONE", "Asia/Kolkata"))
         date_iso = datetime.datetime.now(tz).date().isoformat()
         return {"date": date_iso, "events": store.list_meetings(date_iso)}
 
     @app.get("/triage")
     async def get_triage(request: Request) -> dict[str, Any]:
-        _require_bearer_claims(request)
+        _require_session_user(request, store)
         return {"events": store.list_recent_triage(limit=25)}
 
     @app.post("/ai/analyze-screen")
     async def ai_analyze_screen(request: Request, body: dict[str, Any]) -> dict[str, Any]:
-        token = extract_bearer_header(request.headers.get("authorization"))
-        if not token or not verify_bearer_token(token):
-            raise HTTPException(status_code=401, detail="Unauthorized AI request")
+        _require_session_user(request, store)
         image_b64 = str(body.get("imageBase64") or "").strip()
         if not image_b64:
             raise HTTPException(status_code=400, detail="imageBase64 is required")
@@ -1068,9 +1098,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
 
     @app.post("/ai/chat")
     async def ai_chat(request: Request, body: dict[str, Any]) -> dict[str, Any]:
-        token = extract_bearer_header(request.headers.get("authorization"))
-        if not token or not verify_bearer_token(token):
-            raise HTTPException(status_code=401, detail="Unauthorized AI request")
+        _require_session_user(request, store)
         prompt = str(body.get("prompt") or "").strip()
         local_ctx = str(body.get("localContext") or "").strip()
         if not prompt:
@@ -1082,9 +1110,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
 
     @app.post("/gmail-webhook")
     async def gmail_webhook(request: Request, body: dict[str, Any]) -> dict[str, Any]:
-        auth_token = extract_bearer_header(request.headers.get("authorization"))
-        if not auth_token or not verify_bearer_token(auth_token):
-            raise HTTPException(status_code=401, detail="Unauthorized webhook call")
+        _require_session_user(request, store)
 
         message_id = str(body.get("messageId") or f"msg-{int(time.time())}")
         sender = str(body.get("sender") or "")
@@ -1118,7 +1144,8 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         if not raw_auth:
             raw_auth = ws.query_params.get("token")
         claims = verify_bearer_token(raw_auth) if raw_auth else None
-        if not claims:
+        user_item = store.get_user_by_id(str(claims["sub"])) if claims and claims.get("sub") else None
+        if not claims or not user_item:
             await ws.close(code=4401)
             return
 
