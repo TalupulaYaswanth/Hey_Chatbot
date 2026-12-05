@@ -43,7 +43,6 @@ from security.auth_client import (  # noqa: E402
     DEFAULT_RENDER_WS_URL,
     AuthClient,
 )
-from security.onboarding import prompt_user_setup_gui  # noqa: E402
 from security.vault import (  # noqa: E402
     KEY_HTTP_API_URL,
     KEY_WEBSOCKET_URL,
@@ -170,13 +169,6 @@ class HeyChatbotApp:
 
     def _resume_menu(self, _icon: pystray.Icon, _item: pystray.MenuItem) -> None:
         self.resume_from_privacy_mute()
-
-    def _configure_login_menu(self, _icon: pystray.Icon, _item: pystray.MenuItem) -> None:
-        threading.Thread(
-            target=prompt_user_setup_gui,
-            args=(self.vault,),
-            daemon=True,
-        ).start()
 
     def _open_studio_menu(self, _icon: pystray.Icon, _item: pystray.MenuItem) -> None:
         if self._studio is not None:
@@ -318,7 +310,6 @@ class HeyChatbotApp:
             ),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Open Hey Chatbot Studio", self._open_studio_menu, default=True),
-            pystray.MenuItem("Configure Email & Calendar Login", self._configure_login_menu),
             pystray.MenuItem("Push-to-Talk (Listen)", self._trigger_ptt_menu),
             pystray.MenuItem(
                 "Screen Sharing Mentor",

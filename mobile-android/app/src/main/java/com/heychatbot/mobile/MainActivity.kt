@@ -345,8 +345,6 @@ private fun AuthGateScreen(
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var resetCode by remember { mutableStateOf("") }
-    var serverUrl by remember { mutableStateOf(vault.getHttpApiUrl().orEmpty()) }
-    var showServerBox by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var infoMsg by remember { mutableStateOf<String?>(null) }
     var googleBusy by remember { mutableStateOf(false) }
@@ -371,22 +369,6 @@ private fun AuthGateScreen(
             }.onFailure { err ->
                 infoMsg = null
                 errorMsg = err.message ?: "Google authentication failed."
-            }
-        }
-    }
-
-    fun persistServerUrlIfPresent() {
-        val http = AwsWebSocketClient.deriveHttpBaseUrl(serverUrl)
-        if (http != null) {
-            vault.saveHttpApiUrl(http)
-            val ws = AwsWebSocketClient.deriveWsUrl(http)
-            if (ws != null && vault.getWsUrl().isNullOrBlank()) {
-                vault.saveUserConfig(
-                    wsUrl = ws,
-                    wsAuthToken = vault.getWsAuthToken().orEmpty(),
-                    googleClientId = vault.getGoogleClientId().orEmpty(),
-                    googleRefreshToken = vault.getGoogleRefreshToken().orEmpty(),
-                )
             }
         }
     }
@@ -483,7 +465,6 @@ private fun AuthGateScreen(
                             )
                             Button(
                                 onClick = {
-                                    persistServerUrlIfPresent()
                                     scope.launch {
                                         val res = withContext(Dispatchers.IO) { authRepo.login(email, password) }
                                         res.onSuccess(onAuthenticated).onFailure { errorMsg = it.message }
@@ -516,7 +497,6 @@ private fun AuthGateScreen(
                             )
                             Button(
                                 onClick = {
-                                    persistServerUrlIfPresent()
                                     scope.launch {
                                         val res = withContext(Dispatchers.IO) {
                                             authRepo.signup(userId, email, password)
@@ -587,28 +567,9 @@ private fun AuthGateScreen(
                     }
 
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                    OutlinedButton(
-                        onClick = { showServerBox = !showServerBox },
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(if (showServerBox) "Hide Render Server URL" else "Set Render Server URL (Optional)")
-                    }
-                    if (showServerBox) {
-                        OutlinedTextField(
-                            value = serverUrl,
-                            onValueChange = {
-                                serverUrl = it
-                                persistServerUrlIfPresent()
-                            },
-                            label = { Text("Render URL (https://...onrender.com)") },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
                     Button(
                         enabled = !googleBusy,
                         onClick = {
-                            persistServerUrlIfPresent()
                             googleBusy = true
                             errorMsg = null
                             infoMsg = "Opening Google Sign-In..."
@@ -726,13 +687,17 @@ private fun AuthenticatedDrawerWorkspace(
             "start_orb" -> if (overlayGranted) {
                 onStartFloatingOrb()
             } else {
-                selectedSection = 4
+                settingsRefreshLauncher.launch(
+                    Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION).apply {
+                        data = Uri.parse("package:${context.packageName}")
+                    }
+                )
             }
             "stop_orb" -> onStopFloatingOrb()
             "open_tab" -> selectedSection = when (act.target) {
                 "charts" -> 2
                 "alarms" -> 3
-                "setup" -> 4
+                "profile" -> 4
                 else -> 1
             }
         }
@@ -811,8 +776,13 @@ private fun AuthenticatedDrawerWorkspace(
             voiceCall.startCall()
         }
     }
-    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        notifGranted = it
+    val entryPermissionsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        results[Manifest.permission.RECORD_AUDIO]?.let { micGranted = it }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            results[Manifest.permission.POST_NOTIFICATIONS]?.let { notifGranted = it }
+        }
     }
     val settingsRefreshLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -820,6 +790,20 @@ private fun AuthenticatedDrawerWorkspace(
         exactAlarmGranted = MeetingAlarmScheduler.canScheduleExactAlarms(context)
         overlayGranted = Settings.canDrawOverlays(context)
         batteryUnrestricted = isIgnoringBatteryOptimizations(context)
+    }
+
+    LaunchedEffect(session.userId) {
+        if (!vault.hasPromptedLaunchPermissions()) {
+            vault.markLaunchPermissionsPrompted()
+            val toRequest = mutableListOf<String>()
+            if (!micGranted) toRequest.add(Manifest.permission.RECORD_AUDIO)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notifGranted) {
+                toRequest.add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            if (toRequest.isNotEmpty()) {
+                entryPermissionsLauncher.launch(toRequest.toTypedArray())
+            }
+        }
     }
     val screenCaptureLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -885,7 +869,7 @@ private fun AuthenticatedDrawerWorkspace(
                     }
 
                     Text(
-                        "Profile: ${prefs.activeProfile} • ${if (prefs.mailCalendarMode == "api_key") "API Key Mode" else "Permissions Mode"}",
+                        "Active Profile: ${prefs.activeProfile}",
                         color = Color(0xFF38BDF8),
                         style = MaterialTheme.typography.labelMedium,
                     )
@@ -898,8 +882,7 @@ private fun AuthenticatedDrawerWorkspace(
                     Triple(1, "AI Assistant", Icons.Default.Search),
                     Triple(2, "Charts & Discussions", Icons.Default.Info),
                     Triple(3, "Alarms & Sound Orb", Icons.Default.Notifications),
-                    Triple(4, "Setup & Permissions", Icons.Default.Settings),
-                    Triple(5, "Profile, Photo & Colors", Icons.Default.AccountCircle),
+                    Triple(4, "Profile, Photo & Colors", Icons.Default.AccountCircle),
                 )
                 navItems.forEach { (idx, label, icon) ->
                     NavigationDrawerItem(
@@ -958,7 +941,7 @@ private fun AuthenticatedDrawerWorkspace(
                         Box(
                             modifier = Modifier
                                 .padding(end = 12.dp)
-                                .clickable { selectedSection = 5 }
+                                .clickable { selectedSection = 4 }
                         ) {
                             CircularUserAvatar(
                                 avatarPath = avatarPath,
@@ -980,7 +963,6 @@ private fun AuthenticatedDrawerWorkspace(
                         Triple(1, "AI", Icons.Default.Search),
                         Triple(2, "Charts", Icons.Default.Info),
                         Triple(3, "Alarms", Icons.Default.Notifications),
-                        Triple(4, "Setup", Icons.Default.Settings),
                     )
                     bottomTabs.forEach { (idx, label, icon) ->
                         NavigationBarItem(
@@ -1001,9 +983,9 @@ private fun AuthenticatedDrawerWorkspace(
             ) {
             Column(
                 modifier = Modifier
-                    .widthIn(max = 560.dp)
+                    .widthIn(max = 600.dp)
                     .fillMaxSize()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
             ) {
                 when (selectedSection) {
                     0 -> DashboardTab(
@@ -1064,7 +1046,7 @@ private fun AuthenticatedDrawerWorkspace(
                                     }
                                 }
                             } else {
-                                selectedSection = 4
+                                status = "Offline / Ready locally"
                             }
                         },
                         onDisconnect = onDisconnectRequested,
@@ -1117,28 +1099,6 @@ private fun AuthenticatedDrawerWorkspace(
                         overlayGranted = overlayGranted,
                         exactAlarmGranted = exactAlarmGranted,
                         onUpdatePrefs = onPreferencesChanged,
-                        onTestAlarm = { MeetingAlarmScheduler.scheduleTestAlarm(context, 5) },
-                        onStartFloatingOrb = onStartFloatingOrb,
-                        onStopFloatingOrb = onStopFloatingOrb,
-                    )
-
-                    4 -> PermissionsAndApiOptionTab(
-                        prefs = prefs,
-                        vault = vault,
-                        primaryAccent = primaryAccent,
-                        micGranted = micGranted,
-                        notifGranted = notifGranted,
-                        exactAlarmGranted = exactAlarmGranted,
-                        overlayGranted = overlayGranted,
-                        batteryUnrestricted = batteryUnrestricted,
-                        screenGrabGranted = screenGrabGranted,
-                        onUpdatePrefs = onPreferencesChanged,
-                        onRequestMic = { micLauncher.launch(Manifest.permission.RECORD_AUDIO) },
-                        onRequestNotif = {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            }
-                        },
                         onRequestExactAlarm = {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                                 settingsRefreshLauncher.launch(
@@ -1148,13 +1108,6 @@ private fun AuthenticatedDrawerWorkspace(
                                 )
                             }
                         },
-                        onRequestBatteryUnrestricted = {
-                            settingsRefreshLauncher.launch(
-                                Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                                    data = Uri.parse("package:${context.packageName}")
-                                }
-                            )
-                        },
                         onRequestOverlay = {
                             settingsRefreshLauncher.launch(
                                 Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION).apply {
@@ -1162,18 +1115,16 @@ private fun AuthenticatedDrawerWorkspace(
                                 }
                             )
                         },
-                        onRequestScreenGrab = {
-                            val mgr = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                            screenCaptureLauncher.launch(mgr.createScreenCaptureIntent())
-                        },
+                        onTestAlarm = { MeetingAlarmScheduler.scheduleTestAlarm(context, 5) },
+                        onStartFloatingOrb = onStartFloatingOrb,
+                        onStopFloatingOrb = onStopFloatingOrb,
                     )
 
-                    5 -> ProfileCustomizeTab(
+                    4 -> ProfileCustomizeTab(
                         session = session,
                         prefs = prefs,
                         avatarPath = avatarPath,
                         primaryAccent = primaryAccent,
-                        vault = vault,
                         authRepo = authRepo,
                         onPickAvatar = { avatarPickerLauncher.launch("image/*") },
                         onProfileSaved = { newSession, newPrefs ->
@@ -1535,114 +1486,14 @@ private fun AssistantTab(
 }
 
 @Composable
-private fun PermissionsAndApiOptionTab(
-    prefs: UserAlarmPreferences,
-    vault: SecureVault,
-    primaryAccent: Color,
-    micGranted: Boolean,
-    notifGranted: Boolean,
-    exactAlarmGranted: Boolean,
-    overlayGranted: Boolean,
-    batteryUnrestricted: Boolean,
-    screenGrabGranted: Boolean,
-    onUpdatePrefs: (UserAlarmPreferences) -> Unit,
-    onRequestMic: () -> Unit,
-    onRequestNotif: () -> Unit,
-    onRequestExactAlarm: () -> Unit,
-    onRequestBatteryUnrestricted: () -> Unit,
-    onRequestOverlay: () -> Unit,
-    onRequestScreenGrab: () -> Unit,
-) {
-    var serverUrl by remember { mutableStateOf(vault.getHttpApiUrl()) }
-    var savedMsg by remember { mutableStateOf<String?>(null) }
-
-    LazyColumn(
-        contentPadding = PaddingValues(bottom = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF0F172A)),
-                border = BorderStroke(1.dp, Color(0xFF263449)),
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Permissions & Server Connection", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text(
-                        "Access uses Android runtime & Google permissions directly—no manual API keys required.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFF94A3B8),
-                    )
-
-                    OutlinedTextField(
-                        value = serverUrl,
-                        onValueChange = { serverUrl = it },
-                        label = { Text("Server URL (https://...onrender.com)") },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-
-                    Button(
-                        onClick = {
-                            val derivedHttp = AwsWebSocketClient.deriveHttpBaseUrl(serverUrl) ?: serverUrl.trim()
-                            val derivedWs = AwsWebSocketClient.deriveWsUrl(serverUrl) ?: serverUrl.trim()
-                            if (derivedHttp.isNotBlank()) {
-                                vault.saveHttpApiUrl(derivedHttp)
-                            }
-                            if (derivedWs.isNotBlank()) {
-                                vault.saveUserConfig(
-                                    wsUrl = derivedWs,
-                                    wsAuthToken = vault.getWsAuthToken().orEmpty(),
-                                    googleClientId = vault.getGoogleClientId().orEmpty(),
-                                    googleRefreshToken = vault.getGoogleRefreshToken().orEmpty(),
-                                )
-                            }
-                            onUpdatePrefs(prefs.copy(mailCalendarMode = "permissions"))
-                            savedMsg = "Permissions & Render connection saved."
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                    ) { Text("Save Connection & Permissions") }
-
-                    if (savedMsg != null) {
-                        Text(savedMsg!!, color = primaryAccent, style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-            }
-        }
-
-        item {
-            PermissionToggleCard(
-                title = "Google Calendar Access",
-                description = "Allow Hey Chatbot to read meetings and trigger wake alarms",
-                allowed = prefs.calendarAllowed,
-                onToggle = { onUpdatePrefs(prefs.copy(calendarAllowed = it)) },
-            )
-        }
-        item {
-            PermissionToggleCard(
-                title = "Gmail Email Access",
-                description = "Allow urgent email triage and draft reply preparation",
-                allowed = prefs.emailAllowed,
-                onToggle = { onUpdatePrefs(prefs.copy(emailAllowed = it)) },
-            )
-        }
-        item { PermissionActionCard("Microphone (Voice Live)", micGranted, primaryAccent, onRequestMic) }
-        item { PermissionActionCard("Notifications (Alarms & Urgent Mail)", notifGranted, primaryAccent, onRequestNotif) }
-        item { PermissionActionCard("Exact Alarms (Ring Even in Sleep)", exactAlarmGranted, primaryAccent, onRequestExactAlarm) }
-        item { PermissionActionCard("Unrestricted Battery (Doze Bypass)", batteryUnrestricted, primaryAccent, onRequestBatteryUnrestricted) }
-        item { PermissionActionCard("Floating Sound Orb (Overlay)", overlayGranted, primaryAccent, onRequestOverlay) }
-        item { PermissionActionCard("Screen Grab (Ask AI About Screen)", screenGrabGranted, primaryAccent, onRequestScreenGrab) }
-    }
-}
-
-@Composable
 private fun ProfilesAndAlarmsTab(
     prefs: UserAlarmPreferences,
     primaryAccent: Color,
     overlayGranted: Boolean,
     exactAlarmGranted: Boolean,
     onUpdatePrefs: (UserAlarmPreferences) -> Unit,
+    onRequestExactAlarm: () -> Unit,
+    onRequestOverlay: () -> Unit,
     onTestAlarm: () -> Unit,
     onStartFloatingOrb: () -> Unit,
     onStopFloatingOrb: () -> Unit,
@@ -1703,8 +1554,9 @@ private fun ProfilesAndAlarmsTab(
         }
         item {
             Button(
-                onClick = onTestAlarm,
-                enabled = exactAlarmGranted,
+                onClick = {
+                    if (exactAlarmGranted) onTestAlarm() else onRequestExactAlarm()
+                },
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
             ) {
@@ -1712,7 +1564,7 @@ private fun ProfilesAndAlarmsTab(
                     if (exactAlarmGranted) {
                         "Test 5s Sleep Alarm (Lock phone to verify)"
                     } else {
-                        "Allow 'Exact Alarms' in Setup first"
+                        "Enable & Test 5s Sleep Alarm"
                     },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1725,8 +1577,9 @@ private fun ProfilesAndAlarmsTab(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Button(
-                    onClick = onStartFloatingOrb,
-                    enabled = overlayGranted,
+                    onClick = {
+                        if (overlayGranted) onStartFloatingOrb() else onRequestOverlay()
+                    },
                     colors = ButtonDefaults.buttonColors(containerColor = primaryAccent),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.weight(1f),
@@ -1751,7 +1604,6 @@ private fun ProfileCustomizeTab(
     prefs: UserAlarmPreferences,
     avatarPath: String?,
     primaryAccent: Color,
-    vault: SecureVault,
     authRepo: AuthRepository,
     onPickAvatar: () -> Unit,
     onProfileSaved: (MobileUserSession, UserAlarmPreferences) -> Unit,
@@ -1761,10 +1613,12 @@ private fun ProfileCustomizeTab(
     var displayName by remember { mutableStateOf(session.displayName) }
     var activeProfile by remember { mutableStateOf(prefs.activeProfile) }
     var accentHex by remember { mutableStateOf(prefs.accentColorHex) }
-    var httpApiUrl by remember { mutableStateOf(vault.getHttpApiUrl().orEmpty()) }
     var message by remember { mutableStateOf<String?>(null) }
 
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    LazyColumn(
+        contentPadding = PaddingValues(bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -1854,18 +1708,9 @@ private fun ProfileCustomizeTab(
             )
         }
         item {
-            OutlinedTextField(
-                value = httpApiUrl,
-                onValueChange = { httpApiUrl = it },
-                label = { Text("Backend HTTP API URL (https://...)") },
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        item {
             Button(
                 onClick = {
                     scope.launch {
-                        if (httpApiUrl.isNotBlank()) vault.saveHttpApiUrl(httpApiUrl)
                         val validHex = if (Regex("^#[0-9A-Fa-f]{6}$").matches(accentHex.trim())) {
                             accentHex.trim().uppercase()
                         } else {
@@ -1896,66 +1741,6 @@ private fun ProfileCustomizeTab(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
             ) { Text("Logout") }
-        }
-    }
-}
-
-@Composable
-private fun PermissionActionCard(
-    title: String,
-    granted: Boolean,
-    primaryAccent: Color,
-    onAllowClick: () -> Unit,
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF0F172A)),
-        border = BorderStroke(1.dp, Color(0xFF263449)),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(14.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                Text(
-                    if (granted) "Allowed" else "Not Allowed",
-                    color = if (granted) primaryAccent else Color(0xFFF59E0B),
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-            OutlinedButton(onClick = onAllowClick, shape = RoundedCornerShape(10.dp)) {
-                Text(if (granted) "Review" else "Allow")
-            }
-        }
-    }
-}
-
-@Composable
-private fun PermissionToggleCard(
-    title: String,
-    description: String,
-    allowed: Boolean,
-    onToggle: (Boolean) -> Unit,
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF0F172A)),
-        border = BorderStroke(1.dp, Color(0xFF263449)),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(14.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                Text(description, style = MaterialTheme.typography.bodySmall, color = Color(0xFF94A3B8))
-            }
-            Switch(checked = allowed, onCheckedChange = onToggle)
         }
     }
 }

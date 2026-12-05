@@ -143,14 +143,12 @@ class SecureVault(context: Context) {
     fun getGoogleClientId(): String? = prefs.getString(KEY_GOOGLE_CLIENT_ID, null)
     fun getGoogleRefreshToken(): String? = prefs.getString(KEY_GOOGLE_REFRESH_TOKEN, null)
 
-    fun isConfigured(): Boolean {
-        val wsOk = !getWsUrl().isNullOrBlank() && !getWsAuthToken().isNullOrBlank()
-        if (!wsOk) return false
-        return if (getPreferences().mailCalendarMode == "api_key") {
-            !getPersonalMailCalendarApiKey().isNullOrBlank()
-        } else {
-            !getGoogleClientId().isNullOrBlank() && !getGoogleRefreshToken().isNullOrBlank()
-        }
+    fun isConfigured(): Boolean = !getWsUrl().isNullOrBlank() && !getWsAuthToken().isNullOrBlank()
+
+    fun hasPromptedLaunchPermissions(): Boolean = prefs.getBoolean(KEY_LAUNCH_PERMISSIONS_PROMPTED, false)
+
+    fun markLaunchPermissionsPrompted() {
+        prefs.edit().putBoolean(KEY_LAUNCH_PERMISSIONS_PROMPTED, true).apply()
     }
 
     fun clear() {
@@ -158,6 +156,7 @@ class SecureVault(context: Context) {
     }
 
     private companion object {
+        const val KEY_LAUNCH_PERMISSIONS_PROMPTED = "launch_permissions_prompted"
         const val DEFAULT_HTTP_API_URL = "https://hey-chatbot-backend.onrender.com"
         const val DEFAULT_WS_URL = "wss://hey-chatbot-backend.onrender.com/ws"
         const val KEY_WS_URL = "ws_url"

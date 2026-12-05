@@ -29,13 +29,8 @@ if str(DESKTOP_ROOT) not in sys.path:
 
 from actions.safe_tools import SafeToolContext, toggle_screen_mentor  # noqa: E402
 from security.auth_client import AuthClient, UserProfile  # noqa: E402
-from security.onboarding import prompt_user_setup_gui  # noqa: E402
-from security.vault import (  # noqa: E402
-    KEY_HTTP_API_URL,
-    KEY_USER_EMAIL,
-    KEY_WEBSOCKET_URL,
-    SecretVault,
-)
+from security.onboarding import KEY_LAUNCH_PERMISSIONS_PROMPTED  # noqa: E402
+from security.vault import KEY_USER_EMAIL, SecretVault  # noqa: E402
 from storage.discussions_store import DISCUSSION_CATEGORIES, DiscussionsStore  # noqa: E402
 from ui.branding import render_circular_avatar, render_logo_image  # noqa: E402
 from ui.charts import draw_bar_chart, draw_donut_chart  # noqa: E402
@@ -243,9 +238,15 @@ class HeyChatbotDesktopStudio:
 
         self.root = tk.Tk()
         self.root.title("Hey Chatbot - AI Co-Pilot Studio")
-        self.root.geometry("980x650")
+        sw = max(800, self.root.winfo_screenwidth())
+        sh = max(600, self.root.winfo_screenheight())
+        win_w = min(1020, int(sw * 0.88))
+        win_h = min(680, int(sh * 0.86))
+        pos_x = max(0, (sw - win_w) // 2)
+        pos_y = max(0, (sh - win_h) // 2)
+        self.root.geometry(f"{win_w}x{win_h}+{pos_x}+{pos_y}")
         self.root.configure(bg=BG_DARK)
-        self.root.minsize(880, 580)
+        self.root.minsize(720, 520)
 
         self._logo_small: ImageTk.PhotoImage | None = None
         self._logo_large: ImageTk.PhotoImage | None = None
@@ -295,18 +296,32 @@ class HeyChatbotDesktopStudio:
 
     def _build_auth_view(self) -> None:
         accent = "#10B981"
-        wrapper = tk.Frame(self.root, bg=BG_DARK)
-        wrapper.pack(fill="both", expand=True)
+        auth_canvas = tk.Canvas(self.root, bg=BG_DARK, highlightthickness=0)
+        auth_scroll = tk.Scrollbar(self.root, orient="vertical", command=auth_canvas.yview)
+        auth_canvas.configure(yscrollcommand=auth_scroll.set)
+        auth_scroll.pack(side="right", fill="y")
+        auth_canvas.pack(side="left", fill="both", expand=True)
+
+        wrapper = tk.Frame(auth_canvas, bg=BG_DARK, padx=24, pady=24)
+        win_id = auth_canvas.create_window((0, 0), window=wrapper, anchor="nw")
+
+        def _sync_auth_scroll(_event: object = None) -> None:
+            auth_canvas.configure(scrollregion=auth_canvas.bbox("all"))
+            cw = max(360, auth_canvas.winfo_width())
+            auth_canvas.itemconfigure(win_id, width=cw)
+
+        wrapper.bind("<Configure>", _sync_auth_scroll)
+        auth_canvas.bind("<Configure>", _sync_auth_scroll)
 
         card = tk.Frame(
             wrapper,
             bg=SIDEBAR_BG,
             padx=32,
-            pady=26,
+            pady=24,
             highlightbackground=BORDER_COLOR,
             highlightthickness=1,
         )
-        card.place(relx=0.5, rely=0.5, anchor="center")
+        card.pack(anchor="center", pady=12)
 
         self._logo_large = ImageTk.PhotoImage(render_logo_image(76, accent_hex=accent))
         tk.Label(card, image=self._logo_large, bg=SIDEBAR_BG).pack(pady=(0, 8))
@@ -575,16 +590,30 @@ class HeyChatbotDesktopStudio:
         tk.Label(user_card, text=profile.email, font=("Segoe UI", 8), bg=CARD_BG, fg=FG_MUTED).pack(
             anchor="w", pady=(6, 0)
         )
-        tk.Label(
-            user_card,
-            text="Access: Permissions Mode",
-            font=("Segoe UI", 8, "bold"),
-            bg=CARD_BG,
-            fg=ACCENT_BLUE,
-        ).pack(anchor="w", pady=(2, 0))
 
-        content = tk.Frame(shell, bg=BG_DARK, padx=26, pady=22)
-        content.pack(side="left", fill="both", expand=True)
+        # Scrollable & resize-adjustable main content panel
+        right_panel = tk.Frame(shell, bg=BG_DARK)
+        right_panel.pack(side="left", fill="both", expand=True)
+        content_canvas = tk.Canvas(right_panel, bg=BG_DARK, highlightthickness=0)
+        content_scroll = tk.Scrollbar(right_panel, orient="vertical", command=content_canvas.yview)
+        content_canvas.configure(yscrollcommand=content_scroll.set)
+        content_scroll.pack(side="right", fill="y")
+        content_canvas.pack(side="left", fill="both", expand=True)
+
+        content = tk.Frame(content_canvas, bg=BG_DARK, padx=26, pady=22)
+        content_win_id = content_canvas.create_window((0, 0), window=content, anchor="nw")
+
+        def _sync_content_scroll(_event: object = None) -> None:
+            content_canvas.configure(scrollregion=content_canvas.bbox("all"))
+            cw = max(420, content_canvas.winfo_width())
+            content_canvas.itemconfigure(content_win_id, width=cw)
+
+        content.bind("<Configure>", _sync_content_scroll)
+        content_canvas.bind("<Configure>", _sync_content_scroll)
+        content_canvas.bind_all(
+            "<MouseWheel>",
+            lambda e: content_canvas.yview_scroll(int(-1 * (e.delta / 120)), "units"),
+        )
 
         nav_buttons: dict[str, tk.Button] = {}
 
@@ -596,7 +625,6 @@ class HeyChatbotDesktopStudio:
             ("Siri / Gravity Co-Pilot", "copilot"),
             ("Discussions & Charts", "discussions"),
             ("Meetings & Alarms", "meetings"),
-            ("Email & Calendar Permissions", "oauth"),
             ("Profile, Photo & Colors", "profile"),
         ]
         for label, key in nav_items:
@@ -912,143 +940,6 @@ class HeyChatbotDesktopStudio:
                         anchor="w"
                     )
 
-            elif page == "oauth":
-                tk.Label(
-                    content,
-                    text="Email & Calendar Permissions",
-                    font=("Segoe UI", 17, "bold"),
-                    bg=BG_DARK,
-                    fg=FG_PRIMARY,
-                ).pack(anchor="w", pady=(0, 6))
-                tk.Label(
-                    content,
-                    text="Enter your email ID and grant permissions to access Gmail & Google Calendar.",
-                    bg=BG_DARK,
-                    fg=FG_MUTED,
-                ).pack(anchor="w", pady=(0, 14))
-
-                opt_card = tk.Frame(
-                    content,
-                    bg=CARD_BG,
-                    padx=18,
-                    pady=16,
-                    highlightbackground=BORDER_COLOR,
-                    highlightthickness=1,
-                )
-                opt_card.pack(fill="x")
-
-                email_perm_v = tk.StringVar(
-                    value=profile.email or (self.vault.get_secret(KEY_USER_EMAIL) or "")
-                )
-                allow_gmail_v = tk.BooleanVar(value=True)
-                allow_cal_v = tk.BooleanVar(value=True)
-
-                tk.Label(
-                    opt_card,
-                    text="Email ID for Gmail & Calendar Permissions",
-                    font=("Segoe UI", 10, "bold"),
-                    bg=CARD_BG,
-                    fg=FG_PRIMARY,
-                ).pack(anchor="w", pady=(0, 6))
-                tk.Entry(
-                    opt_card,
-                    textvariable=email_perm_v,
-                    bg=INPUT_BG,
-                    fg=FG_PRIMARY,
-                    insertbackground=FG_PRIMARY,
-                    relief="flat",
-                    width=52,
-                ).pack(anchor="w", ipady=6, pady=(0, 10))
-
-                tk.Checkbutton(
-                    opt_card,
-                    text="Allow Gmail Email Access (urgent internship & interview triage)",
-                    variable=allow_gmail_v,
-                    bg=CARD_BG,
-                    fg=FG_PRIMARY,
-                    selectcolor=INPUT_BG,
-                    activebackground=CARD_BG,
-                    activeforeground=FG_PRIMARY,
-                ).pack(anchor="w", pady=2)
-                tk.Checkbutton(
-                    opt_card,
-                    text="Allow Google Calendar Access (meeting sync & sleep-wake alarms)",
-                    variable=allow_cal_v,
-                    bg=CARD_BG,
-                    fg=FG_PRIMARY,
-                    selectcolor=INPUT_BG,
-                    activebackground=CARD_BG,
-                    activeforeground=FG_PRIMARY,
-                ).pack(anchor="w", pady=(2, 12))
-
-                def _grant_email_permissions() -> None:
-                    clean_email = email_perm_v.get().strip().lower()
-                    if "@" not in clean_email:
-                        messagebox.showwarning("Email Required", "Please enter your valid email ID to grant permissions.")
-                        return
-                    self.vault.set_secret(KEY_USER_EMAIL, clean_email)
-                    updated = UserProfile(
-                        user_id=profile.user_id,
-                        email=clean_email,
-                        display_name=profile.display_name,
-                        active_profile=profile.active_profile,
-                        alarm_lead_minutes=profile.alarm_lead_minutes,
-                        auto_open_meeting_link=profile.auto_open_meeting_link,
-                        auth_provider=profile.auth_provider,
-                        accent_color_hex=profile.accent_color_hex,
-                        avatar_path=profile.avatar_path,
-                        mail_calendar_mode="permissions",
-                    )
-                    self._active_profile = self.auth_client.update_profile(updated)
-                    messagebox.showinfo(
-                        "Permissions Granted",
-                        f"Email & Calendar permissions saved for {clean_email}.",
-                    )
-                    self._render()
-
-                btn_row = tk.Frame(opt_card, bg=CARD_BG)
-                btn_row.pack(fill="x", pady=(4, 0))
-                tk.Button(
-                    btn_row,
-                    text="Grant Email & Calendar Permissions",
-                    command=_grant_email_permissions,
-                    bg=accent,
-                    fg="#05130D",
-                    relief="flat",
-                    font=("Segoe UI", 9, "bold"),
-                    padx=14,
-                    pady=8,
-                ).pack(side="left", padx=(0, 10))
-                def _browser_google_consent() -> None:
-                    def _worker() -> None:
-                        try:
-                            prof = self.auth_client.login_with_google_browser(include_permissions=True)
-                            def _done() -> None:
-                                self._active_profile = prof
-                                messagebox.showinfo(
-                                    "Google Authorized",
-                                    f"Signed in and authorized Gmail & Calendar permissions for {prof.email}.",
-                                )
-                                self._render()
-                            self.root.after(0, _done)
-                        except Exception as exc:
-                            err_text = str(exc)
-                            self.root.after(0, lambda: messagebox.showerror("Google Authorization", err_text))
-
-                    threading.Thread(target=_worker, daemon=True).start()
-
-                tk.Button(
-                    btn_row,
-                    text="Authorize via Google Browser Consent",
-                    command=_browser_google_consent,
-                    bg=ACCENT_BLUE,
-                    fg="#082F49",
-                    relief="flat",
-                    font=("Segoe UI", 9, "bold"),
-                    padx=14,
-                    pady=8,
-                ).pack(side="left")
-
             elif page == "profile":
                 tk.Label(
                     content,
@@ -1074,12 +965,6 @@ class HeyChatbotDesktopStudio:
                 prof_v = tk.StringVar(value=profile.active_profile)
                 lead_v = tk.StringVar(value=str(profile.alarm_lead_minutes))
                 auto_v = tk.BooleanVar(value=profile.auto_open_meeting_link)
-                http_v = tk.StringVar(
-                    value=self.vault.get_secret(KEY_HTTP_API_URL) or "https://hey-chatbot-backend.onrender.com"
-                )
-                ws_v = tk.StringVar(
-                    value=self.vault.get_secret(KEY_WEBSOCKET_URL) or "wss://hey-chatbot-backend.onrender.com/ws"
-                )
 
                 top_row = tk.Frame(form, bg=CARD_BG)
                 top_row.pack(fill="x", pady=(0, 10))
@@ -1147,8 +1032,6 @@ class HeyChatbotDesktopStudio:
                     ("Active Profile:", prof_v),
                     ("Alarm Lead Time (minutes):", lead_v),
                     ("Custom Theme Hex (#RRGGBB):", color_v),
-                    ("Backend HTTP API URL (https://...):", http_v),
-                    ("Backend WebSocket URL (wss://...):", ws_v),
                 ]:
                     tk.Label(form, text=lbl, bg=CARD_BG, fg=FG_MUTED, font=("Segoe UI", 8, "bold"), anchor="w").pack(
                         fill="x", pady=(4, 1)
@@ -1171,10 +1054,6 @@ class HeyChatbotDesktopStudio:
                         chosen_hex = color_v.get().strip().upper()
                         if not re.match(r"^#[0-9A-F]{6}$", chosen_hex):
                             raise ValueError("Theme color must be a valid hex code like #10B981")
-                        if http_v.get().strip():
-                            self.vault.set_secret(KEY_HTTP_API_URL, http_v.get().strip())
-                        if ws_v.get().strip():
-                            self.vault.set_secret(KEY_WEBSOCKET_URL, ws_v.get().strip())
                         updated = UserProfile(
                             user_id=profile.user_id,
                             email=profile.email,
@@ -1206,6 +1085,90 @@ class HeyChatbotDesktopStudio:
                 ).pack(anchor="e", pady=(6, 0))
 
         _render_content()
+        if not self.vault.get_secret(KEY_LAUNCH_PERMISSIONS_PROMPTED):
+            self.root.after(200, lambda: self._prompt_entry_permissions_modal(profile))
+
+    def _prompt_entry_permissions_modal(self, profile: UserProfile) -> None:
+        """Ask permissions cleanly when opening & entering the downloaded Windows app."""
+        if self.vault.get_secret(KEY_LAUNCH_PERMISSIONS_PROMPTED):
+            return
+        accent = self._accent()
+        modal = tk.Toplevel(self.root)
+        modal.title("Allow Hey Chatbot Permissions")
+        modal.geometry("470x295")
+        modal.configure(bg=SIDEBAR_BG)
+        modal.transient(self.root)
+        modal.grab_set()
+        modal.resizable(False, False)
+
+        tk.Label(
+            modal,
+            text="Allow App Permissions",
+            font=("Segoe UI", 14, "bold"),
+            bg=SIDEBAR_BG,
+            fg=FG_PRIMARY,
+        ).pack(anchor="w", padx=20, pady=(18, 4))
+        tk.Label(
+            modal,
+            text="Hey Chatbot requests permission for Microphone (voice wake-word), Desktop Meeting Alarms, and Gmail & Google Calendar for your email.",
+            font=("Segoe UI", 9),
+            bg=SIDEBAR_BG,
+            fg=FG_MUTED,
+            wraplength=430,
+            justify="left",
+        ).pack(anchor="w", padx=20, pady=(0, 12))
+
+        email_v = tk.StringVar(value=profile.email or (self.vault.get_secret(KEY_USER_EMAIL) or ""))
+        tk.Label(
+            modal,
+            text="Email ID for Gmail & Google Calendar Permissions:",
+            font=("Segoe UI", 8, "bold"),
+            bg=SIDEBAR_BG,
+            fg=FG_PRIMARY,
+        ).pack(anchor="w", padx=20, pady=(0, 4))
+        tk.Entry(modal, textvariable=email_v, bg=INPUT_BG, fg=FG_PRIMARY, relief="flat").pack(
+            fill="x", padx=20, ipady=6
+        )
+
+        btn_bar = tk.Frame(modal, bg=SIDEBAR_BG)
+        btn_bar.pack(fill="x", padx=20, pady=18)
+
+        def _skip() -> None:
+            self.vault.set_secret(KEY_LAUNCH_PERMISSIONS_PROMPTED, "skipped")
+            modal.destroy()
+
+        def _allow() -> None:
+            clean_email = email_v.get().strip().lower()
+            if "@" not in clean_email:
+                messagebox.showwarning("Email Required", "Please enter your valid email ID.")
+                return
+            self.vault.set_secret(KEY_USER_EMAIL, clean_email)
+            self.vault.set_secret(KEY_LAUNCH_PERMISSIONS_PROMPTED, "granted")
+            modal.destroy()
+
+        tk.Button(
+            btn_bar,
+            text="Not Now",
+            command=_skip,
+            bg=CARD_BG,
+            fg=FG_MUTED,
+            relief="flat",
+            padx=12,
+            pady=7,
+            font=("Segoe UI", 9),
+        ).pack(side="left")
+
+        tk.Button(
+            btn_bar,
+            text="Allow Permissions",
+            command=_allow,
+            bg=accent,
+            fg="#05130D",
+            relief="flat",
+            padx=16,
+            pady=7,
+            font=("Segoe UI", 9, "bold"),
+        ).pack(side="right")
 
     def run(self) -> None:
         self._render()
