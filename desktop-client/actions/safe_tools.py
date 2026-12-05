@@ -125,6 +125,11 @@ def is_allowed_url(url: str) -> tuple[bool, str]:
     return False, f"Domain not in allowlist: {host}"
 
 
+def validate_trusted_https_url(url: str) -> bool:
+    """Return True when *url* passes strict HTTPS and host allowlist validation."""
+    return is_allowed_url(url)[0]
+
+
 def _windows_confirm_dialog(title: str, message: str) -> bool:
     """Display a native Windows MessageBoxW Yes/No confirmation prompt (fail closed elsewhere)."""
     if sys.platform != "win32":

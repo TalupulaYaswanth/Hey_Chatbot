@@ -74,8 +74,8 @@ class TestDiscussionsStore(unittest.TestCase):
             self.assertFalse(is_safe_https_trigger_url("https://127.0.0.1/meet"))
 
             trig_store = AppTriggersStore(
-                db_path=tmp_path / "triggers.db",
-                files_dir=tmp_path / "triggers",
+                db_path=tmp / "triggers.db",
+                files_dir=tmp / "triggers",
             )
             link_trig = trig_store.add_link_trigger(
                 user_id="yash_01",

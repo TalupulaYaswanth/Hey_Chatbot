@@ -749,6 +749,8 @@ private fun AuthenticatedDrawerWorkspace(
         batteryUnrestricted = isIgnoringBatteryOptimizations(context)
     }
 
+    var voiceCallRef by remember { mutableStateOf<VoiceCallManager?>(null) }
+
     fun executeAssistantAction(act: AssistantAction) {
         when (act.type) {
             "open_url" -> onLaunchTrustedUrl(act.target)
@@ -786,8 +788,6 @@ private fun AuthenticatedDrawerWorkspace(
             }
         }
     }
-
-    var voiceCallRef by remember { mutableStateOf<VoiceCallManager?>(null) }
 
     fun askServerAssistant(rawPrompt: String, speakResponse: Boolean = false) {
         val prompt = rawPrompt.trim()
@@ -2032,20 +2032,6 @@ private fun ProfilesAndAlarmsTab(
                 }
             }
         }
-    }
-
-    if (showAddTriggerPopup) {
-        AddTriggerPopupDialog(
-            userId = session.userId,
-            primaryAccent = primaryAccent,
-            triggersStore = triggersStore,
-            onDismiss = { showAddTriggerPopup = false },
-            onSaved = {
-                savedTriggers.clear()
-                savedTriggers.addAll(triggersStore.listTriggers(session.userId))
-                showAddTriggerPopup = false
-            },
-        )
     }
 }
 
