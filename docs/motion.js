@@ -243,4 +243,48 @@
       card.style.setProperty("--my", `${e.clientY - r.top}px`);
     });
   });
+
+  // Acoustic Ribbon Wave Canvas inside Vision Orb stage
+  const waveCanvas = document.getElementById("waveCanvas");
+  if (waveCanvas && !reducedMotion) {
+    const wCtx = waveCanvas.getContext("2d");
+    let wWidth = 420;
+    let wHeight = 150;
+    let phase = 0;
+
+    const resizeWave = () => {
+      const rect = waveCanvas.parentElement?.getBoundingClientRect();
+      wWidth = Math.max(260, Math.floor(rect?.width || 420));
+      wHeight = 150;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      waveCanvas.width = wWidth * dpr;
+      waveCanvas.height = wHeight * dpr;
+      wCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    };
+    window.addEventListener("resize", resizeWave);
+    resizeWave();
+
+    const drawWave = () => {
+      wCtx.clearRect(0, 0, wWidth, wHeight);
+      const waves = [
+        { amp: 14, freq: 0.018, speed: 0.032, color: "rgba(50, 121, 249, 0.35)" },
+        { amp: 10, freq: 0.025, speed: -0.024, color: "rgba(16, 185, 129, 0.32)" },
+        { amp: 7, freq: 0.034, speed: 0.042, color: "rgba(99, 102, 241, 0.25)" }
+      ];
+      waves.forEach((w, idx) => {
+        wCtx.beginPath();
+        wCtx.strokeStyle = w.color;
+        wCtx.lineWidth = 2;
+        for (let x = 0; x <= wWidth; x += 6) {
+          const y = wHeight * 0.5 + Math.sin(x * w.freq + phase * (w.speed * 35) + idx) * w.amp;
+          if (x === 0) wCtx.moveTo(x, y);
+          else wCtx.lineTo(x, y);
+        }
+        wCtx.stroke();
+      });
+      phase += 0.02;
+      requestAnimationFrame(drawWave);
+    };
+    requestAnimationFrame(drawWave);
+  }
 })();
