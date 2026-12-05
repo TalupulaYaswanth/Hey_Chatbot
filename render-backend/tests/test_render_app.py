@@ -261,6 +261,92 @@ class TestRenderBackend(unittest.TestCase):
         self.assertEqual(deleted.status_code, 200)
         self.assertEqual(deleted.json()["analytics"]["totalDiscussions"], 0)
 
+    def test_google_oauth_browser_flow_desktop_mobile_and_exchange(self) -> None:
+        from urllib.parse import parse_qs, urlparse
+
+        web_cfg = json.dumps(
+            {
+                "web": {
+                    "client_id": "web-flow-client.apps.googleusercontent.com",
+                    "client_secret": "test-client-secret-placeholder",
+                }
+            }
+        )
+        with patch.dict(os.environ, {"GOOGLE_OAUTH_CLIENT": web_cfg}, clear=False):
+            cfg = self.client.get("/auth/google/config")
+            self.assertEqual(cfg.status_code, 200)
+            self.assertTrue(cfg.json()["webFlowReady"])
+            self.assertTrue(cfg.json()["redirectUri"].endswith("/auth/google/callback"))
+
+            bad_redir = self.client.get(
+                "/auth/google/start",
+                params={"platform": "desktop", "redirect_uri": "https://evil.example.com/steal"},
+                follow_redirects=False,
+            )
+            self.assertEqual(bad_redir.status_code, 400)
+
+            start_desktop = self.client.get(
+                "/auth/google/start",
+                params={"platform": "desktop", "redirect_uri": "http://127.0.0.1:41234/callback"},
+                follow_redirects=False,
+            )
+            self.assertEqual(start_desktop.status_code, 302)
+            loc = start_desktop.headers["location"]
+            self.assertTrue(loc.startswith("https://accounts.google.com/o/oauth2/v2/auth?"))
+            state_val = parse_qs(urlparse(loc).query)["state"][0]
+
+            fake_token_resp = MagicMock(ok=True, status_code=200)
+            fake_token_resp.json.return_value = {"id_token": "fake-google-id-token"}
+            with patch("app.requests.post", return_value=fake_token_resp), patch(
+                "app.id_token.verify_oauth2_token",
+                return_value={
+                    "aud": "web-flow-client.apps.googleusercontent.com",
+                    "email": "oauth.user@gmail.com",
+                    "email_verified": True,
+                    "name": "OAuth User",
+                },
+            ):
+                cb = self.client.get(
+                    "/auth/google/callback",
+                    params={"code": "google-auth-code-123", "state": state_val},
+                    follow_redirects=False,
+                )
+            self.assertEqual(cb.status_code, 302)
+            cb_loc = cb.headers["location"]
+            self.assertTrue(cb_loc.startswith("http://127.0.0.1:41234/callback?"))
+            ex_code = parse_qs(urlparse(cb_loc).query)["code"][0]
+
+            ex = self.client.post("/auth/google/exchange", json={"code": ex_code})
+            self.assertEqual(ex.status_code, 200)
+            self.assertEqual(ex.json()["profile"]["email"], "oauth.user@gmail.com")
+            self.assertIn(".", ex.json()["sessionToken"])
+
+            replay = self.client.post("/auth/google/exchange", json={"code": ex_code})
+            self.assertEqual(replay.status_code, 401)
+
+            start_mobile = self.client.get(
+                "/auth/google/start",
+                params={"platform": "mobile"},
+                follow_redirects=False,
+            )
+            self.assertEqual(start_mobile.status_code, 302)
+            m_state = parse_qs(urlparse(start_mobile.headers["location"]).query)["state"][0]
+            with patch("app.requests.post", return_value=fake_token_resp), patch(
+                "app.id_token.verify_oauth2_token",
+                return_value={
+                    "aud": "web-flow-client.apps.googleusercontent.com",
+                    "email": "oauth.user@gmail.com",
+                    "email_verified": True,
+                    "name": "OAuth User",
+                },
+            ):
+                m_cb = self.client.get(
+                    "/auth/google/callback",
+                    params={"code": "google-auth-code-456", "state": m_state},
+                )
+            self.assertEqual(m_cb.status_code, 200)
+            self.assertIn("heychatbot://auth-callback?code=", m_cb.text)
+
 
 if __name__ == "__main__":
     unittest.main()

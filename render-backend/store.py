@@ -114,6 +114,16 @@ class RenderStateStore:
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_discussions_user ON discussions(user_id, updated_at DESC)"
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS oauth_exchange_codes (
+                    code TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    session_token TEXT NOT NULL,
+                    expires_at INTEGER NOT NULL
+                )
+                """
+            )
 
     @staticmethod
     def _row_to_profile(row: sqlite3.Row) -> dict[str, Any]:
@@ -401,3 +411,33 @@ class RenderStateStore:
             "meetings": int(meetings),
             "triageEvents": int(triage),
         }
+
+    def save_oauth_exchange_code(self, code: str, user_id: str, session_token: str, expires_at: int) -> None:
+        now = int(time.time())
+        with self._connect() as conn:
+            conn.execute("DELETE FROM oauth_exchange_codes WHERE expires_at < ?", (now,))
+            conn.execute(
+                """
+                INSERT INTO oauth_exchange_codes (code, user_id, session_token, expires_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (code, user_id, session_token, expires_at),
+            )
+
+    def consume_oauth_exchange_code(self, code: str) -> dict[str, Any] | None:
+        now = int(time.time())
+        with self._connect() as conn:
+            conn.execute("DELETE FROM oauth_exchange_codes WHERE expires_at < ?", (now,))
+            row = conn.execute(
+                "SELECT code, user_id, session_token, expires_at FROM oauth_exchange_codes WHERE code = ?",
+                (code,),
+            ).fetchone()
+            if not row:
+                return None
+            conn.execute("DELETE FROM oauth_exchange_codes WHERE code = ?", (code,))
+            return {
+                "code": row["code"],
+                "user_id": row["user_id"],
+                "session_token": row["session_token"],
+                "expires_at": int(row["expires_at"]),
+            }

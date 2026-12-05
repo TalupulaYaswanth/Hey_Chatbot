@@ -13,6 +13,7 @@ import contextlib
 import datetime
 import hashlib
 import hmac
+import html
 import json
 import logging
 import os
@@ -22,13 +23,14 @@ import time
 from enum import Enum
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 from zoneinfo import ZoneInfo
 
 import cachecontrol
 import requests
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from google import genai
 from google.auth.transport import requests as google_requests
 from google.genai import types
@@ -44,11 +46,15 @@ try:
         get_allowed_google_client_ids,
         get_gemini_api_key,
         get_google_oauth_config,
+        get_google_oauth_web_client,
         get_signing_key,
         hash_password,
+        is_allowed_oauth_client_redirect,
+        issue_oauth_state,
         issue_signed_token,
         redact_sensitive_text,
         verify_bearer_token,
+        verify_oauth_state,
         verify_password,
     )
     from .store import RenderStateStore
@@ -59,11 +65,15 @@ except ImportError:  # Allows running directly via `uvicorn app:app` inside rend
         get_allowed_google_client_ids,
         get_gemini_api_key,
         get_google_oauth_config,
+        get_google_oauth_web_client,
         get_signing_key,
         hash_password,
+        is_allowed_oauth_client_redirect,
+        issue_oauth_state,
         issue_signed_token,
         redact_sensitive_text,
         verify_bearer_token,
+        verify_oauth_state,
         verify_password,
     )
     from store import RenderStateStore
@@ -193,6 +203,75 @@ def _generate_with_flash_fallback(contents: Any, config: types.GenerateContentCo
     if last_exc is not None:
         raise last_exc
     raise RuntimeError("No Gemini model candidates available")
+
+
+def _resolve_public_callback_url(request: Request) -> str:
+    """Resolve the public HTTPS callback URL for /auth/google/callback."""
+    host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip()
+    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "https").split(",")[0].strip().lower()
+    if host.endswith(".onrender.com"):
+        proto = "https"
+    if host:
+        return f"{proto}://{host}/auth/google/callback"
+    return str(request.url_for("google_oauth_callback"))
+
+
+def _append_query_params(url: str, params: dict[str, str]) -> str:
+    parsed = urlparse(url)
+    merged = dict(parse_qsl(parsed.query, keep_blank_values=True))
+    merged.update(params)
+    return urlunparse(parsed._replace(query=urlencode(merged)))
+
+
+def _verify_and_login_google_id_token(
+    store: RenderStateStore, raw_id_token: str
+) -> tuple[dict[str, Any], str]:
+    """Verify Google ID token against allowed client IDs and upsert user profile."""
+    allowed_ids = get_allowed_google_client_ids()
+    if not allowed_ids:
+        raise HTTPException(
+            status_code=500,
+            detail="No Google OAuth client_id configured (set GOOGLE_OAUTH_CLIENT or GOOGLE_ALLOWED_CLIENT_IDS)",
+        )
+    try:
+        claims = id_token.verify_oauth2_token(raw_id_token, _google_transport, audience=None)
+    except ValueError as exc:
+        raise HTTPException(status_code=401, detail="Invalid Google ID token") from exc
+    if str(claims.get("aud") or "") not in allowed_ids:
+        raise HTTPException(status_code=401, detail="Google ID token audience is not in allowed client IDs")
+    if not claims.get("email_verified", False):
+        raise HTTPException(status_code=401, detail="Google email is not verified")
+
+    email = str(claims.get("email") or "").strip().lower()
+    display_name = str(claims.get("name") or email.split("@", 1)[0])[:60]
+    if not email:
+        raise HTTPException(status_code=400, detail="Google token missing email claim")
+
+    existing = store.get_user_by_email(email)
+    if existing:
+        user_item = existing
+    else:
+        base_id = re.sub(r"[^a-zA-Z0-9_.-]", "_", email.split("@", 1)[0])[:24] or "user"
+        user_id = f"{base_id}_{secrets.token_hex(2)}"
+        now = int(time.time())
+        user_item = {
+            "userId": user_id,
+            "email": email,
+            "displayName": display_name,
+            "passwordHash": None,
+            "authProvider": "google",
+            "activeProfile": "Internship & Placement",
+            "alarmLeadMinutes": 1,
+            "autoOpenMeetingLink": True,
+            "accentColorHex": "#10B981",
+            "mailCalendarMode": "permissions",
+            "createdAt": now,
+            "updatedAt": now,
+        }
+        store.upsert_user(user_item)
+
+    token = issue_signed_token(user_id=user_item["userId"], email=email)
+    return user_item, token
 
 
 def _mint_gemini_ephemeral_token() -> dict[str, Any]:
@@ -506,6 +585,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         auth_ready = bool(os.environ.get("WEBSOCKET_AUTH_TOKEN", "").strip())
         google_ids = get_allowed_google_client_ids()
         google_ready = len(google_ids) > 0
+        web_client = get_google_oauth_web_client()
         db_stats = store.health_stats()
         return {
             "service": "Hey Chatbot Backend",
@@ -514,11 +594,12 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             "authConfigured": auth_ready,
             "geminiConfigured": gemini_ready,
             "googleOAuthConfigured": google_ready,
+            "googleWebFlowReady": bool(web_client),
             "googleAllowedClients": len(google_ids),
             "activeWebSockets": hub.active_count,
             "database": db_stats,
             "endpoints": {
-                "httpAuth": "/auth/signup, /auth/login, /auth/google, /auth/device-session, /auth/profile, /auth/reset-password/*",
+                "httpAuth": "/auth/signup, /auth/login, /auth/google, /auth/google/start, /auth/google/callback, /auth/google/exchange, /auth/device-session, /auth/profile, /auth/reset-password/*",
                 "discussions": "/discussions",
                 "meetings": "/meetings",
                 "triage": "/triage",
@@ -605,52 +686,206 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         raw_id_token = str(body.get("idToken") or "").strip()
         if not raw_id_token:
             raise HTTPException(status_code=400, detail="Missing Google idToken")
+        user_item, token = await asyncio.to_thread(_verify_and_login_google_id_token, store, raw_id_token)
+        return {"sessionToken": token, "profile": _sanitize_profile(user_item)}
+
+    @app.get("/auth/google/config")
+    async def google_oauth_config(request: Request) -> dict[str, Any]:
         allowed_ids = get_allowed_google_client_ids()
+        web_client = get_google_oauth_web_client()
+        callback_url = _resolve_public_callback_url(request)
+        reason = None
         if not allowed_ids:
-            raise HTTPException(
-                status_code=500,
-                detail="No Google OAuth client_id configured (set GOOGLE_OAUTH_CLIENT or GOOGLE_ALLOWED_CLIENT_IDS)",
+            reason = "No Google OAuth client_id configured in GOOGLE_OAUTH_CLIENT or GOOGLE_ALLOWED_CLIENT_IDS."
+        elif not web_client:
+            reason = (
+                "Google OAuth client_secret is missing on Render. Set GOOGLE_OAUTH_CLIENT to your Web OAuth JSON "
+                "(containing client_id + client_secret) and add the redirectUri to Authorized redirect URIs."
+            )
+        return {
+            "configured": len(allowed_ids) > 0,
+            "webFlowReady": bool(web_client),
+            "clientId": web_client["client_id"] if web_client else (allowed_ids[0] if allowed_ids else None),
+            "allowedClientCount": len(allowed_ids),
+            "redirectUri": callback_url,
+            "missingReason": reason,
+        }
+
+    @app.get("/auth/google/start")
+    async def google_oauth_start(
+        request: Request,
+        platform: str = "web",
+        redirect_uri: str = "",
+        include_permissions: bool = False,
+    ) -> Response:
+        clean_platform = platform.strip().lower()
+        if clean_platform not in ("web", "desktop", "mobile"):
+            raise HTTPException(status_code=400, detail="platform must be web, desktop, or mobile")
+
+        callback_url = _resolve_public_callback_url(request)
+        if clean_platform == "mobile":
+            target_redirect = redirect_uri.strip() or "heychatbot://auth-callback"
+        elif clean_platform == "desktop":
+            target_redirect = redirect_uri.strip()
+        else:
+            default_web = callback_url.rsplit("/auth/google/callback", 1)[0] + "/#tab-auth"
+            target_redirect = redirect_uri.strip() or default_web
+
+        if not is_allowed_oauth_client_redirect(target_redirect):
+            raise HTTPException(status_code=400, detail="Invalid or disallowed redirect_uri")
+
+        web_client = get_google_oauth_web_client()
+        if not web_client:
+            return HTMLResponse(
+                status_code=503,
+                content=(
+                    "<!doctype html><html><body style='font-family:sans-serif;background:#0f172a;color:#f8fafc;padding:24px'>"
+                    "<h2>Google OAuth Setup Required on Render</h2>"
+                    "<p>The Render backend has Google Client ID(s) listed, but <code>client_secret</code> is missing.</p>"
+                    "<ol>"
+                    "<li>In Google Cloud Console &rarr; APIs &amp; Services &rarr; Credentials, open your <b>Web application</b> OAuth Client.</li>"
+                    f"<li>Add Authorized redirect URI: <code>{html.escape(callback_url)}</code></li>"
+                    "<li>Copy the JSON containing <code>client_id</code> and <code>client_secret</code> into the Render env var <code>GOOGLE_OAUTH_CLIENT</code>.</li>"
+                    "</ol></body></html>"
+                ),
             )
 
-        try:
-            claims = id_token.verify_oauth2_token(raw_id_token, _google_transport, audience=None)
-        except ValueError as exc:
-            raise HTTPException(status_code=401, detail="Invalid Google ID token") from exc
-        if str(claims.get("aud") or "") not in allowed_ids:
-            raise HTTPException(status_code=401, detail="Google ID token audience is not in allowed client IDs")
-        if not claims.get("email_verified", False):
-            raise HTTPException(status_code=401, detail="Google email is not verified")
-
-        email = str(claims.get("email") or "").strip().lower()
-        display_name = str(claims.get("name") or email.split("@", 1)[0])[:60]
-        if not email:
-            raise HTTPException(status_code=400, detail="Google token missing email claim")
-
-        existing = store.get_user_by_email(email)
-        if existing:
-            user_item = existing
-        else:
-            base_id = re.sub(r"[^a-zA-Z0-9_.-]", "_", email.split("@", 1)[0])[:24] or "user"
-            user_id = f"{base_id}_{secrets.token_hex(2)}"
-            now = int(time.time())
-            user_item = {
-                "userId": user_id,
-                "email": email,
-                "displayName": display_name,
-                "passwordHash": None,
-                "authProvider": "google",
-                "activeProfile": "Internship & Placement",
-                "alarmLeadMinutes": 1,
-                "autoOpenMeetingLink": True,
-                "accentColorHex": "#10B981",
-                "mailCalendarMode": "permissions",
-                "createdAt": now,
-                "updatedAt": now,
+        scopes = ["openid", "email", "profile"]
+        if include_permissions:
+            scopes.extend(
+                [
+                    "https://www.googleapis.com/auth/gmail.readonly",
+                    "https://www.googleapis.com/auth/gmail.compose",
+                    "https://www.googleapis.com/auth/calendar.readonly",
+                ]
+            )
+        state = issue_oauth_state(
+            {
+                "platform": clean_platform,
+                "redirectUri": target_redirect,
+                "nonce": secrets.token_hex(8),
             }
-            store.upsert_user(user_item)
+        )
+        params = {
+            "client_id": web_client["client_id"],
+            "redirect_uri": callback_url,
+            "response_type": "code",
+            "scope": " ".join(scopes),
+            "access_type": "offline",
+            "prompt": "select_account consent" if include_permissions else "select_account",
+            "state": state,
+        }
+        google_url = f"https://accounts.google.com/o/oauth2/v2/auth?{urlencode(params)}"
+        return RedirectResponse(url=google_url, status_code=302)
 
-        token = issue_signed_token(user_id=user_item["userId"], email=email)
-        return {"sessionToken": token, "profile": _sanitize_profile(user_item)}
+    @app.get("/auth/google/callback", name="google_oauth_callback")
+    async def google_oauth_callback(
+        request: Request,
+        code: str = "",
+        state: str = "",
+        error: str = "",
+    ) -> Response:
+        claims = verify_oauth_state(state) if state else None
+        if not claims:
+            raise HTTPException(status_code=400, detail="Invalid or expired Google OAuth state")
+
+        clean_platform = str(claims.get("platform") or "web")
+        target_redirect = str(claims.get("redirectUri") or "")
+        if not is_allowed_oauth_client_redirect(target_redirect):
+            raise HTTPException(status_code=400, detail="Invalid state redirect URI")
+
+        def _client_error_response(msg: str) -> Response:
+            param_key = "googleError" if clean_platform == "web" else "error"
+            dest = _append_query_params(target_redirect, {param_key: msg})
+            if clean_platform == "mobile":
+                safe_dest = html.escape(dest, quote=True)
+                return HTMLResponse(
+                    status_code=200,
+                    content=(
+                        "<!doctype html><html><body style='font-family:sans-serif;background:#0f172a;color:#f8fafc;padding:24px'>"
+                        f"<h3>Google Sign-In Issue</h3><p>{html.escape(msg)}</p>"
+                        f"<a href='{safe_dest}' style='display:inline-block;padding:12px 18px;background:#10b981;color:#052e16;border-radius:8px;text-decoration:none;font-weight:bold'>Return to Hey Chatbot</a>"
+                        f"<script>window.location.replace({json.dumps(dest)});</script></body></html>"
+                    ),
+                )
+            return RedirectResponse(url=dest, status_code=302)
+
+        if error:
+            return _client_error_response(f"Google OAuth returned error: {error}")
+        if not code:
+            return _client_error_response("Missing authorization code from Google")
+
+        web_client = get_google_oauth_web_client()
+        if not web_client:
+            return _client_error_response("Render Google OAuth client_secret is not configured")
+
+        callback_url = _resolve_public_callback_url(request)
+
+        def _exchange_code_with_google() -> dict[str, Any]:
+            resp = requests.post(
+                "https://oauth2.googleapis.com/token",
+                data={
+                    "code": code,
+                    "client_id": web_client["client_id"],
+                    "client_secret": web_client["client_secret"],
+                    "redirect_uri": callback_url,
+                    "grant_type": "authorization_code",
+                },
+                timeout=12,
+            )
+            if not resp.ok:
+                raise HTTPException(
+                    status_code=401,
+                    detail=f"Google token exchange failed ({resp.status_code}): {resp.text[:240]}",
+                )
+            return resp.json()
+
+        token_res = await asyncio.to_thread(_exchange_code_with_google)
+        raw_id_token = str(token_res.get("id_token") or "").strip()
+        if not raw_id_token:
+            return _client_error_response("Google response did not contain an id_token")
+
+        user_item, session_token = await asyncio.to_thread(
+            _verify_and_login_google_id_token, store, raw_id_token
+        )
+        one_time_code = secrets.token_urlsafe(24)
+        store.save_oauth_exchange_code(
+            code=one_time_code,
+            user_id=user_item["userId"],
+            session_token=session_token,
+            expires_at=int(time.time()) + 300,
+        )
+
+        if clean_platform == "mobile":
+            dest = _append_query_params(target_redirect, {"code": one_time_code})
+            safe_dest = html.escape(dest, quote=True)
+            return HTMLResponse(
+                status_code=200,
+                content=(
+                    "<!doctype html><html><body style='font-family:sans-serif;background:#0f172a;color:#f8fafc;padding:24px;text-align:center'>"
+                    "<h2>Google Sign-In Successful</h2>"
+                    "<p>Returning you to Hey Chatbot...</p>"
+                    f"<a href='{safe_dest}' style='display:inline-block;margin-top:12px;padding:12px 20px;background:#10b981;color:#052e16;border-radius:8px;text-decoration:none;font-weight:bold'>Open Hey Chatbot</a>"
+                    f"<script>window.location.replace({json.dumps(dest)});</script></body></html>"
+                ),
+            )
+
+        param_name = "googleCode" if clean_platform == "web" else "code"
+        dest = _append_query_params(target_redirect, {param_name: one_time_code})
+        return RedirectResponse(url=dest, status_code=302)
+
+    @app.post("/auth/google/exchange")
+    async def google_oauth_exchange(body: dict[str, Any]) -> dict[str, Any]:
+        code = str(body.get("code") or "").strip()
+        if not code:
+            raise HTTPException(status_code=400, detail="Missing exchange code")
+        rec = store.consume_oauth_exchange_code(code)
+        if not rec:
+            raise HTTPException(status_code=401, detail="Invalid or expired Google sign-in code")
+        user_item = store.get_user_by_id(str(rec["user_id"]))
+        if not user_item:
+            raise HTTPException(status_code=404, detail="User not found")
+        return {"sessionToken": rec["session_token"], "profile": _sanitize_profile(user_item)}
 
     @app.post("/auth/device-session")
     async def device_session(body: dict[str, Any] | None = None) -> dict[str, Any]:

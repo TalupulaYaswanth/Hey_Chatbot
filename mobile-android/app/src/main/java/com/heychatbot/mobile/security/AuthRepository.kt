@@ -6,6 +6,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URLEncoder
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
@@ -36,6 +37,10 @@ class AuthRepository(private val vault: SecureVault) {
     fun currentSession(): MobileUserSession? {
         val uid = vault.getSessionUserId() ?: return null
         val token = vault.getSessionToken() ?: return null
+        val base = vault.getHttpApiUrl()
+        if (base.startsWith("https://") && token.startsWith("local.")) {
+            return null
+        }
         return MobileUserSession(
             userId = uid,
             email = vault.getSessionEmail().orEmpty(),
@@ -136,6 +141,40 @@ class AuthRepository(private val vault: SecureVault) {
             }
         }
         error("Invalid email/user ID or password")
+    }
+
+    fun buildGoogleOAuthStartUrl(): Result<String> = runCatching {
+        val base = vault.getHttpApiUrl().takeIf { it.startsWith("https://") }
+            ?: error("Render server URL is not configured")
+        val cfg = getJson("$base/auth/google/config")
+        if (!cfg.optBoolean("webFlowReady", false)) {
+            error(
+                cfg.optString("missingReason").ifBlank {
+                    "Google OAuth is not ready on Render yet (set GOOGLE_OAUTH_CLIENT with client_secret)."
+                }
+            )
+        }
+        val redirect = URLEncoder.encode("heychatbot://auth-callback", "UTF-8")
+        "$base/auth/google/start?platform=mobile&redirect_uri=$redirect"
+    }
+
+    fun exchangeGoogleCode(code: String): Result<MobileUserSession> = runCatching {
+        val cleanCode = code.trim()
+        require(cleanCode.isNotEmpty()) { "Missing Google authorization code" }
+        val base = vault.getHttpApiUrl().takeIf { it.startsWith("https://") }
+            ?: error("Render server URL is not configured")
+        val res = postJson("$base/auth/google/exchange", JSONObject().put("code", cleanCode))
+        val profile = res.getJSONObject("profile")
+        val token = res.getString("sessionToken")
+        val session = MobileUserSession(
+            userId = profile.getString("userId"),
+            email = profile.getString("email"),
+            displayName = profile.getString("displayName"),
+            authProvider = profile.optString("authProvider", "google"),
+            sessionToken = token,
+        )
+        vault.saveSession(session.userId, session.email, session.displayName, session.sessionToken, session.authProvider)
+        session
     }
 
     fun continueWithGoogle(email: String, displayName: String = ""): Result<MobileUserSession> = runCatching {
@@ -284,6 +323,20 @@ class AuthRepository(private val vault: SecureVault) {
         return runCatching { JSONArray(raw) }.getOrElse { JSONArray() }
     }
 
+    private fun getJson(url: String): JSONObject {
+        val req = Request.Builder().url(url).get().build()
+        httpClient.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            val parsed = runCatching { JSONObject(raw) }.getOrElse { JSONObject() }
+            if (!resp.isSuccessful) {
+                val msg = parsed.optString("error").ifBlank { parsed.optString("detail") }
+                    .ifBlank { "Request failed (HTTP ${resp.code})" }
+                error(msg)
+            }
+            return parsed
+        }
+    }
+
     private fun postJson(url: String, body: JSONObject): JSONObject = sendJson("POST", url, body, null)
 
     private fun putJson(url: String, body: JSONObject, bearerToken: String): JSONObject =
@@ -300,7 +353,9 @@ class AuthRepository(private val vault: SecureVault) {
             val raw = resp.body?.string().orEmpty()
             val parsed = runCatching { JSONObject(raw) }.getOrElse { JSONObject() }
             if (!resp.isSuccessful) {
-                error(parsed.optString("error").ifBlank { "Request failed (HTTP ${resp.code})" })
+                val msg = parsed.optString("error").ifBlank { parsed.optString("detail") }
+                    .ifBlank { "Request failed (HTTP ${resp.code})" }
+                error(msg)
             }
             return parsed
         }

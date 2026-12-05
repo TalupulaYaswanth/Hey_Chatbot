@@ -97,6 +97,69 @@ def get_google_oauth_config() -> dict[str, Any] | None:
     return None
 
 
+def get_google_oauth_web_client() -> dict[str, str] | None:
+    """Return client_id + client_secret for server-brokered Google OAuth code flow, if configured."""
+    for env_name in ("GOOGLE_OAUTH_CLIENT", "GOOGLE_OAUTH_CLIENT_DESKTOP", "GOOGLE_OAUTH_CLIENT_MOBILE"):
+        cfg = _unwrap_oauth_json(os.environ.get(env_name, ""))
+        if not cfg:
+            continue
+        cid = str(cfg.get("client_id") or "").strip()
+        csecret = str(cfg.get("client_secret") or "").strip()
+        if cid and csecret:
+            return {"client_id": cid, "client_secret": csecret, "env": env_name}
+    return None
+
+
+def issue_oauth_state(payload: dict[str, Any], ttl_seconds: int = 600) -> str:
+    """Issue a short-lived HMAC-SHA256 signed OAuth CSRF/redirect state token."""
+    now = int(time.time())
+    body = {**payload, "iat": now, "exp": now + ttl_seconds}
+    b64 = _b64url_encode(json.dumps(body, separators=(",", ":"), sort_keys=True).encode("utf-8"))
+    sig = hmac.new(get_signing_key(), b64.encode("ascii"), hashlib.sha256).digest()
+    return f"{b64}.{_b64url_encode(sig)}"
+
+
+def verify_oauth_state(state: str) -> dict[str, Any] | None:
+    """Verify signed OAuth state token and enforce expiry."""
+    segments = state.strip().split(".")
+    if len(segments) != 2:
+        return None
+    b64, sig_b64 = segments
+    try:
+        expected = hmac.new(get_signing_key(), b64.encode("ascii"), hashlib.sha256).digest()
+        if not hmac.compare_digest(expected, _b64url_decode(sig_b64)):
+            return None
+        claims = json.loads(_b64url_decode(b64).decode("utf-8"))
+    except Exception:
+        return None
+    if not isinstance(claims, dict):
+        return None
+    exp = claims.get("exp")
+    if not isinstance(exp, (int, float)) or time.time() > float(exp) + _MAX_CLOCK_SKEW_SECONDS:
+        return None
+    return claims
+
+
+def is_allowed_oauth_client_redirect(candidate: str) -> bool:
+    """Allowlist post-OAuth client redirects (mobile custom scheme, desktop loopback, hosted web)."""
+    url = candidate.strip()
+    if not url:
+        return False
+    parsed = urlparse(url)
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower()
+    if scheme == "heychatbot" and host == "auth-callback":
+        return True
+    if scheme == "http" and host in ("127.0.0.1", "localhost"):
+        return parsed.port is not None and 1024 <= int(parsed.port) <= 65535 and parsed.path == "/callback"
+    if scheme == "https" and host in (
+        "hey-chatbot-backend.onrender.com",
+        "talupulayaswanth.github.io",
+    ):
+        return True
+    return False
+
+
 def get_allowed_google_client_ids() -> list[str]:
     """Return deduplicated client IDs across Web, Mobile, and Windows OAuth env vars."""
     ids: list[str] = []

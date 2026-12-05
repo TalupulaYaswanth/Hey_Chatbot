@@ -38,9 +38,17 @@ from actions.safe_tools import (  # noqa: E402
     SafeToolContext,
     toggle_screen_mentor,
 )
-from security.auth_client import AuthClient  # noqa: E402
+from security.auth_client import (  # noqa: E402
+    DEFAULT_RENDER_HTTP_URL,
+    DEFAULT_RENDER_WS_URL,
+    AuthClient,
+)
 from security.onboarding import prompt_user_setup_gui  # noqa: E402
-from security.vault import SecretVault  # noqa: E402
+from security.vault import (  # noqa: E402
+    KEY_HTTP_API_URL,
+    KEY_WEBSOCKET_URL,
+    SecretVault,
+)
 from ui.branding import render_logo_image  # noqa: E402
 from ui.desktop_studio import HeyChatbotDesktopStudio  # noqa: E402
 from voice.gemini_live import build_live_client, run_live_session  # noqa: E402
@@ -82,6 +90,11 @@ class HeyChatbotApp:
         tool_ctx: SafeToolContext | None = None,
     ) -> None:
         self.vault = vault or SecretVault()
+        if not self.vault.allow_non_windows_backend:
+            if not self.vault.get_secret(KEY_HTTP_API_URL):
+                self.vault.set_secret(KEY_HTTP_API_URL, DEFAULT_RENDER_HTTP_URL)
+            if not self.vault.get_secret(KEY_WEBSOCKET_URL):
+                self.vault.set_secret(KEY_WEBSOCKET_URL, DEFAULT_RENDER_WS_URL)
         self.auth_client = AuthClient(vault=self.vault)
         self.tool_ctx = tool_ctx or DEFAULT_TOOL_CONTEXT
         self.gate = WakeWordGate()

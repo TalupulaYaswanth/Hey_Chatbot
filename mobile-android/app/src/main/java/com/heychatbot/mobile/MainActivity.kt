@@ -86,6 +86,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -152,17 +153,51 @@ class MainActivity : ComponentActivity() {
     private var latestEphemeralToken: String? = null
     private var projectionResultCode: Int = Activity.RESULT_CANCELED
     private var projectionDataIntent: Intent? = null
+    private val pendingGoogleCallbackCode = mutableStateOf<String?>(null)
+    private val pendingGoogleCallbackError = mutableStateOf<String?>(null)
+
+    private fun handleAuthCallbackIntent(incoming: Intent?) {
+        val data = incoming?.data ?: return
+        if (data.scheme == "heychatbot" && data.host == "auth-callback") {
+            val code = data.getQueryParameter("code")?.trim()
+            val err = data.getQueryParameter("error")?.trim()
+            if (!code.isNullOrBlank()) {
+                pendingGoogleCallbackError.value = null
+                pendingGoogleCallbackCode.value = code
+            } else if (!err.isNullOrBlank()) {
+                pendingGoogleCallbackError.value = err
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleAuthCallbackIntent(intent)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         vault = SecureVault(this)
         authRepo = AuthRepository(vault)
+        handleAuthCallbackIntent(intent)
 
         setContent {
+            val googleCode by pendingGoogleCallbackCode
+            val googleErr by pendingGoogleCallbackError
             HeyChatbotMobileRoot(
                 vault = vault,
                 authRepo = authRepo,
+                googleCallbackCode = googleCode,
+                googleCallbackError = googleErr,
+                onConsumeGoogleCallback = {
+                    pendingGoogleCallbackCode.value = null
+                    pendingGoogleCallbackError.value = null
+                },
+                onLaunchExternalBrowser = { url ->
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                },
                 onLaunchTrustedUrl = { url -> openTrustedUrl(url) },
                 onConnectRequested = { url, token, onStatus, onAlert, onMeetings, onAiReply ->
                     wsClient?.disconnect()
@@ -222,6 +257,10 @@ class MainActivity : ComponentActivity() {
 private fun HeyChatbotMobileRoot(
     vault: SecureVault,
     authRepo: AuthRepository,
+    googleCallbackCode: String?,
+    googleCallbackError: String?,
+    onConsumeGoogleCallback: () -> Unit,
+    onLaunchExternalBrowser: (String) -> Unit,
     onLaunchTrustedUrl: (String) -> Unit,
     onConnectRequested: (
         wsUrl: String,
@@ -254,6 +293,10 @@ private fun HeyChatbotMobileRoot(
                 AuthGateScreen(
                     vault = vault,
                     authRepo = authRepo,
+                    googleCallbackCode = googleCallbackCode,
+                    googleCallbackError = googleCallbackError,
+                    onConsumeGoogleCallback = onConsumeGoogleCallback,
+                    onLaunchExternalBrowser = onLaunchExternalBrowser,
                     onAuthenticated = { newSession -> session = newSession },
                 )
             } else {
@@ -290,6 +333,10 @@ private fun HeyChatbotMobileRoot(
 private fun AuthGateScreen(
     vault: SecureVault,
     authRepo: AuthRepository,
+    googleCallbackCode: String?,
+    googleCallbackError: String?,
+    onConsumeGoogleCallback: () -> Unit,
+    onLaunchExternalBrowser: (String) -> Unit,
     onAuthenticated: (MobileUserSession) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -302,7 +349,31 @@ private fun AuthGateScreen(
     var showServerBox by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var infoMsg by remember { mutableStateOf<String?>(null) }
-    var showGoogleDialog by remember { mutableStateOf(false) }
+    var googleBusy by remember { mutableStateOf(false) }
+
+    LaunchedEffect(googleCallbackCode, googleCallbackError) {
+        if (!googleCallbackError.isNullOrBlank()) {
+            errorMsg = googleCallbackError
+            infoMsg = null
+            googleBusy = false
+            onConsumeGoogleCallback()
+        } else if (!googleCallbackCode.isNullOrBlank()) {
+            val code = googleCallbackCode
+            onConsumeGoogleCallback()
+            googleBusy = true
+            infoMsg = "Verifying Google sign-in with Render..."
+            errorMsg = null
+            val res = withContext(Dispatchers.IO) { authRepo.exchangeGoogleCode(code) }
+            googleBusy = false
+            res.onSuccess {
+                infoMsg = null
+                onAuthenticated(it)
+            }.onFailure { err ->
+                infoMsg = null
+                errorMsg = err.message ?: "Google authentication failed."
+            }
+        }
+    }
 
     fun persistServerUrlIfPresent() {
         val http = AwsWebSocketClient.deriveHttpBaseUrl(serverUrl)
@@ -318,49 +389,6 @@ private fun AuthGateScreen(
                 )
             }
         }
-    }
-
-    if (showGoogleDialog) {
-        var gEmail by remember { mutableStateOf("") }
-        var gName by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showGoogleDialog = false },
-            title = { Text("Continue with Google") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Sign in with your Google email without creating a password.")
-                    OutlinedTextField(
-                        value = gEmail,
-                        onValueChange = { gEmail = it },
-                        label = { Text("Google Email ID") },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = gName,
-                        onValueChange = { gName = it },
-                        label = { Text("Display Name (optional)") },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    scope.launch {
-                        val res = withContext(Dispatchers.IO) { authRepo.continueWithGoogle(gEmail, gName) }
-                        res.onSuccess {
-                            showGoogleDialog = false
-                            onAuthenticated(it)
-                        }.onFailure { err ->
-                            errorMsg = err.message
-                            showGoogleDialog = false
-                        }
-                    }
-                }) { Text("Continue") }
-            },
-            dismissButton = {
-                OutlinedButton(onClick = { showGoogleDialog = false }) { Text("Cancel") }
-            },
-        )
     }
 
     Box(
@@ -578,9 +606,23 @@ private fun AuthGateScreen(
                         )
                     }
                     Button(
+                        enabled = !googleBusy,
                         onClick = {
                             persistServerUrlIfPresent()
-                            showGoogleDialog = true
+                            googleBusy = true
+                            errorMsg = null
+                            infoMsg = "Opening Google Sign-In..."
+                            scope.launch {
+                                val res = withContext(Dispatchers.IO) { authRepo.buildGoogleOAuthStartUrl() }
+                                res.onSuccess { startUrl ->
+                                    googleBusy = false
+                                    onLaunchExternalBrowser(startUrl)
+                                }.onFailure { err ->
+                                    googleBusy = false
+                                    infoMsg = null
+                                    errorMsg = err.message ?: "Could not start Google Sign-In"
+                                }
+                            }
                         },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = Color.White,
@@ -589,7 +631,10 @@ private fun AuthGateScreen(
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("G   Continue with Google", fontWeight = FontWeight.Bold)
+                        Text(
+                            if (googleBusy) "Connecting to Google..." else "G   Continue with Google",
+                            fontWeight = FontWeight.Bold,
+                        )
                     }
                 }
             }

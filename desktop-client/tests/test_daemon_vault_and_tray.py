@@ -289,6 +289,30 @@ class TestMeetingDaemonAndKillSwitch(unittest.TestCase):
             google_prof = client.continue_with_google("googleuser@gmail.com", "Google User")
             self.assertEqual(google_prof.auth_provider, "google")
 
+            # When an HTTPS Render backend is configured, stale local.* tokens are ignored
+            # and /auth/google/exchange persists the signed server session token.
+            from security.vault import KEY_HTTP_API_URL
+
+            vault.set_secret(KEY_HTTP_API_URL, "https://hey-chatbot-backend.onrender.com")
+            self.assertIsNone(client.current_session_profile())
+
+            fake_exchange = {
+                "sessionToken": "hdr.sig",
+                "profile": {
+                    "userId": "oauth_u1",
+                    "email": "oauth_u1@gmail.com",
+                    "displayName": "OAuth User",
+                    "activeProfile": "Internship & Placement",
+                    "alarmLeadMinutes": 1,
+                    "autoOpenMeetingLink": True,
+                    "authProvider": "google",
+                },
+            }
+            with patch.object(client, "_http_json", return_value=fake_exchange):
+                ex_prof = client.exchange_google_code("one-time-code-xyz")
+            self.assertEqual(ex_prof.auth_provider, "google")
+            self.assertEqual(client.current_session_profile().user_id, "oauth_u1")
+
 
 if __name__ == "__main__":
     unittest.main()

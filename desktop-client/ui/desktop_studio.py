@@ -478,56 +478,32 @@ class HeyChatbotDesktopStudio:
             except Exception as exc:
                 messagebox.showerror("Reset Failed", str(exc))
 
+        google_status_v = tk.StringVar(value="")
+
         def _do_google_continue() -> None:
-            prompt_win = tk.Toplevel(self.root)
-            prompt_win.title("Continue with Google")
-            prompt_win.geometry("430x210")
-            prompt_win.configure(bg=SIDEBAR_BG)
-            email_v = tk.StringVar()
-            name_v = tk.StringVar()
-            tk.Label(
-                prompt_win,
-                text="Continue with your Google Email (no password required):",
-                bg=SIDEBAR_BG,
-                fg=FG_PRIMARY,
-                font=("Segoe UI", 9, "bold"),
-            ).pack(anchor="w", padx=18, pady=(16, 4))
-            tk.Entry(prompt_win, textvariable=email_v, bg=INPUT_BG, fg=FG_PRIMARY, relief="flat").pack(
-                fill="x", padx=18, ipady=6
-            )
-            tk.Label(prompt_win, text="Display Name (optional):", bg=SIDEBAR_BG, fg=FG_MUTED).pack(
-                anchor="w", padx=18, pady=(10, 2)
-            )
-            tk.Entry(prompt_win, textvariable=name_v, bg=INPUT_BG, fg=FG_PRIMARY, relief="flat").pack(
-                fill="x", padx=18, ipady=6
-            )
+            google_btn.configure(state="disabled", text="Waiting for Google in browser...")
+            google_status_v.set("Opening Google Sign-In in your browser...")
 
-            def _confirm_google() -> None:
+            def _worker() -> None:
                 try:
-                    prof = self.auth_client.continue_with_google(
-                        email=email_v.get(),
-                        display_name=name_v.get(),
+                    prof = self.auth_client.login_with_google_browser(
+                        on_status=lambda msg: self.root.after(0, lambda m=msg: google_status_v.set(m))
                     )
-                    prompt_win.destroy()
-                    self._complete_login(prof)
+                    self.root.after(0, lambda p=prof: self._complete_login(p))
                 except Exception as exc:
-                    messagebox.showerror("Google Sign-In", str(exc))
+                    err_text = str(exc)
+                    def _on_err() -> None:
+                        google_status_v.set("")
+                        google_btn.configure(state="normal", text="G   Continue with Google")
+                        messagebox.showerror("Google Sign-In", err_text)
+                    self.root.after(0, _on_err)
 
-            tk.Button(
-                prompt_win,
-                text="Continue",
-                command=_confirm_google,
-                bg=ACCENT_BLUE,
-                fg="#082F49",
-                relief="flat",
-                font=("Segoe UI", 9, "bold"),
-                pady=7,
-            ).pack(fill="x", padx=18, pady=14)
+            threading.Thread(target=_worker, daemon=True).start()
 
         _render_form()
 
         tk.Label(card, text="— or —", bg=SIDEBAR_BG, fg=FG_MUTED, font=("Segoe UI", 8)).pack(pady=6)
-        tk.Button(
+        google_btn = tk.Button(
             card,
             text="G   Continue with Google",
             command=_do_google_continue,
@@ -536,7 +512,11 @@ class HeyChatbotDesktopStudio:
             relief="flat",
             font=("Segoe UI", 10, "bold"),
             pady=9,
-        ).pack(fill="x", pady=(2, 2))
+        )
+        google_btn.pack(fill="x", pady=(2, 2))
+        tk.Label(card, textvariable=google_status_v, bg=SIDEBAR_BG, fg=ACCENT_BLUE, font=("Segoe UI", 8)).pack(
+            pady=(4, 0)
+        )
 
     def _build_workspace_view(self) -> None:
         assert self._active_profile is not None
@@ -1039,12 +1019,28 @@ class HeyChatbotDesktopStudio:
                     padx=14,
                     pady=8,
                 ).pack(side="left", padx=(0, 10))
+                def _browser_google_consent() -> None:
+                    def _worker() -> None:
+                        try:
+                            prof = self.auth_client.login_with_google_browser(include_permissions=True)
+                            def _done() -> None:
+                                self._active_profile = prof
+                                messagebox.showinfo(
+                                    "Google Authorized",
+                                    f"Signed in and authorized Gmail & Calendar permissions for {prof.email}.",
+                                )
+                                self._render()
+                            self.root.after(0, _done)
+                        except Exception as exc:
+                            err_text = str(exc)
+                            self.root.after(0, lambda: messagebox.showerror("Google Authorization", err_text))
+
+                    threading.Thread(target=_worker, daemon=True).start()
+
                 tk.Button(
                     btn_row,
                     text="Authorize via Google Browser Consent",
-                    command=lambda: threading.Thread(
-                        target=prompt_user_setup_gui, args=(self.vault,), daemon=True
-                    ).start(),
+                    command=_browser_google_consent,
                     bg=ACCENT_BLUE,
                     fg="#082F49",
                     relief="flat",

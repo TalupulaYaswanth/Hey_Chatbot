@@ -442,7 +442,7 @@
         body: JSON.stringify(payload)
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      if (!res.ok) throw new Error(data.error || data.detail || `HTTP ${res.status}`);
       sessionToken = data.sessionToken;
       currentProfile = data.profile;
       sessionStorage.setItem(TOKEN_KEY, sessionToken);
@@ -460,6 +460,23 @@
     handleAuthSubmit("/auth/signup");
   });
   document.getElementById("authLoginBtn")?.addEventListener("click", () => handleAuthSubmit("/auth/login"));
+  document.getElementById("authGoogleBtn")?.addEventListener("click", async () => {
+    const base = resolveApiBase();
+    try {
+      const cfgRes = await fetch(`${base}/auth/google/config`);
+      const cfg = await cfgRes.json();
+      if (!cfg.webFlowReady) {
+        if (authStatusEl) {
+          authStatusEl.textContent = cfg.missingReason || "Google OAuth web flow not configured on Render.";
+        }
+        return;
+      }
+      const cleanSelf = window.location.href.split("#")[0].split("?")[0];
+      window.location.href = `${base}/auth/google/start?platform=web&redirect_uri=${encodeURIComponent(cleanSelf)}`;
+    } catch (err) {
+      if (authStatusEl) authStatusEl.textContent = `Google Auth error: ${err.message}`;
+    }
+  });
   saveProfileBtn?.addEventListener("click", async () => {
     const displayName = document.getElementById("authDisplayName").value.trim();
     const accentColorHex = (document.getElementById("previewColorCode")?.textContent || "#10B981").trim();
@@ -473,7 +490,7 @@
         body: JSON.stringify({ displayName, accentColorHex })
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      if (!res.ok) throw new Error(data.error || data.detail || `HTTP ${res.status}`);
       currentProfile = data.profile;
       sessionStorage.setItem(PROFILE_KEY, JSON.stringify(currentProfile));
       if (authStatusEl) authStatusEl.textContent = "Profile saved in Render SQLite DB.";
@@ -515,7 +532,40 @@
   };
   document.getElementById("checkBackendBtn")?.addEventListener("click", checkHealth);
 
+  const handleGoogleRedirectReturn = async () => {
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get("googleCode");
+    const err = params.get("googleError");
+    if (!code && !err) return;
+    const cleanUrl = `${window.location.pathname}${window.location.hash || "#tab-auth"}`;
+    window.history.replaceState({}, document.title, cleanUrl);
+    document.querySelector('[data-tab="tab-auth"]')?.click();
+    if (err) {
+      if (authStatusEl) authStatusEl.textContent = `Google Sign-In error: ${err}`;
+      return;
+    }
+    try {
+      const res = await fetch(`${resolveApiBase()}/auth/google/exchange`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || data.detail || `HTTP ${res.status}`);
+      sessionToken = data.sessionToken;
+      currentProfile = data.profile;
+      sessionStorage.setItem(TOKEN_KEY, sessionToken);
+      sessionStorage.setItem(PROFILE_KEY, JSON.stringify(currentProfile));
+      if (authStatusEl) authStatusEl.textContent = `Signed in with Google (@${currentProfile.userId}).`;
+      renderProfileCard();
+      await syncDiscussionsFromBackend();
+    } catch (exchangeErr) {
+      if (authStatusEl) authStatusEl.textContent = `Google exchange failed: ${exchangeErr.message}`;
+    }
+  };
+
   renderProfileCard();
   checkHealth();
   syncDiscussionsFromBackend();
+  handleGoogleRedirectReturn();
 })();

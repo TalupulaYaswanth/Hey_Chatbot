@@ -16,10 +16,13 @@ import re
 import secrets
 import sqlite3
 import time
+import webbrowser
 from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 from urllib.error import HTTPError, URLError
+from urllib.parse import parse_qs, quote, urlparse
 from urllib.request import Request, urlopen
 
 from security.vault import (
@@ -27,8 +30,12 @@ from security.vault import (
     KEY_SESSION_TOKEN,
     KEY_USER_EMAIL,
     KEY_USER_ID,
+    KEY_WEBSOCKET_URL,
     SecretVault,
 )
+
+DEFAULT_RENDER_HTTP_URL = "https://hey-chatbot-backend.onrender.com"
+DEFAULT_RENDER_WS_URL = "wss://hey-chatbot-backend.onrender.com/ws"
 
 DESKTOP_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_AUTH_DB = DESKTOP_ROOT / "data" / "local_accounts.db"
@@ -59,9 +66,16 @@ class AuthClient:
         self,
         vault: SecretVault,
         db_path: Path = DEFAULT_AUTH_DB,
+        default_http_url: str | None = None,
     ) -> None:
         self.vault = vault
         self.db_path = db_path
+        if default_http_url is not None:
+            self._default_http_url: str | None = default_http_url
+        elif not getattr(self.vault, "allow_non_windows_backend", False):
+            self._default_http_url = DEFAULT_RENDER_HTTP_URL
+        else:
+            self._default_http_url = None
         self._init_local_db()
 
     @contextlib.contextmanager
@@ -109,7 +123,7 @@ class AuthClient:
             conn.commit()
 
     def _http_base_url(self) -> str | None:
-        val = (self.vault.get_secret(KEY_HTTP_API_URL) or "").strip().rstrip("/")
+        val = (self.vault.get_secret(KEY_HTTP_API_URL) or self._default_http_url or "").strip().rstrip("/")
         return val if val.startswith("https://") else None
 
     def _http_json(
@@ -133,7 +147,8 @@ class AuthClient:
         except HTTPError as exc:
             err_body = exc.read().decode("utf-8", errors="replace")
             try:
-                err_msg = json.loads(err_body).get("error") or err_body
+                parsed = json.loads(err_body)
+                err_msg = parsed.get("error") or parsed.get("detail") or err_body
             except json.JSONDecodeError:
                 err_msg = err_body
             raise ValueError(str(err_msg)) from exc
@@ -180,6 +195,8 @@ class AuthClient:
         self.vault.set_secret(KEY_USER_ID, profile.user_id)
         self.vault.set_secret(KEY_USER_EMAIL, profile.email)
         self.vault.set_secret(KEY_SESSION_TOKEN, session_token)
+        if not self.vault.get_secret(KEY_WEBSOCKET_URL):
+            self.vault.set_secret(KEY_WEBSOCKET_URL, DEFAULT_RENDER_WS_URL)
         # Also keep websocket auth token in sync so WebSocket $connect succeeds seamlessly
         if session_token:
             self.vault.set_websocket_auth_token(session_token)
@@ -188,6 +205,8 @@ class AuthClient:
         uid = self.vault.get_secret(KEY_USER_ID)
         token = self.vault.get_secret(KEY_SESSION_TOKEN)
         if not uid or not token:
+            return None
+        if self._http_base_url() and token.startswith("local."):
             return None
         with self._connect_db() as conn:
             row = conn.execute(
@@ -299,6 +318,99 @@ class AuthClient:
         )
         self._store_session(profile, f"local.{secrets.token_urlsafe(24)}")
         return profile
+
+    def exchange_google_code(self, code: str) -> UserProfile:
+        """Redeem a single-use /auth/google/callback exchange code for a signed Render session."""
+        clean_code = code.strip()
+        if not clean_code:
+            raise ValueError("Missing Google sign-in exchange code.")
+        res = self._http_json("POST", "/auth/google/exchange", {"code": clean_code})
+        profile = self._profile_from_api_dict(res["profile"])
+        self._upsert_local_profile(profile, None)
+        self._store_session(profile, res["sessionToken"])
+        return profile
+
+    def login_with_google_browser(
+        self,
+        timeout_seconds: int = 180,
+        include_permissions: bool = False,
+        on_status: Callable[[str], None] | None = None,
+    ) -> UserProfile:
+        """Open Google Sign-In in the system browser via Render OAuth broker and return UserProfile."""
+        base = self._http_base_url()
+        if not base:
+            raise RuntimeError("Render backend URL is not configured.")
+
+        cfg = self._http_json("GET", "/auth/google/config")
+        if not cfg.get("webFlowReady"):
+            raise ValueError(
+                str(
+                    cfg.get("missingReason")
+                    or "Google OAuth is not configured on Render (missing client_secret in GOOGLE_OAUTH_CLIENT)."
+                )
+            )
+
+        captured: dict[str, str | None] = {"code": None, "error": None}
+
+        class _CallbackHandler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                parsed = urlparse(self.path)
+                if parsed.path != "/callback":
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                qs = parse_qs(parsed.query)
+                captured["code"] = (qs.get("code") or [None])[0]
+                captured["error"] = (qs.get("error") or [None])[0]
+                ok = bool(captured["code"]) and not captured["error"]
+                body = (
+                    "<!doctype html><html><body style='font-family:Segoe UI,sans-serif;background:#0f172a;color:#f8fafc;padding:32px;text-align:center'>"
+                    f"<h2>{'Google Sign-In Complete' if ok else 'Google Sign-In Failed'}</h2>"
+                    "<p>You can close this browser tab and return to the Hey Chatbot Windows app.</p>"
+                    "</body></html>"
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+        class _ReusableLoopbackServer(HTTPServer):
+            allow_reuse_address = True
+
+        server = _ReusableLoopbackServer(("127.0.0.1", 0), _CallbackHandler)
+        server.timeout = 1.0
+        port = int(server.server_address[1])
+        callback_uri = f"http://127.0.0.1:{port}/callback"
+        start_url = (
+            f"{base}/auth/google/start?platform=desktop&redirect_uri={quote(callback_uri, safe='')}"
+        )
+        if include_permissions:
+            start_url += "&include_permissions=true"
+
+        if on_status:
+            on_status("Opening Google Sign-In in your browser...")
+        webbrowser.open(start_url)
+
+        deadline = time.monotonic() + max(30, timeout_seconds)
+        try:
+            while time.monotonic() < deadline:
+                server.handle_request()
+                if captured["code"] or captured["error"]:
+                    break
+        finally:
+            server.server_close()
+
+        if captured["error"]:
+            raise ValueError(str(captured["error"]))
+        if not captured["code"]:
+            raise TimeoutError("Timed out waiting for Google Sign-In in your browser.")
+        if on_status:
+            on_status("Verifying Google session with Render...")
+        return self.exchange_google_code(str(captured["code"]))
 
     def continue_with_google(
         self,
