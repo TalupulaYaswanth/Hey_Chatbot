@@ -122,4 +122,15 @@ class AwsWebSocketClientTest {
             AwsWebSocketClient.deriveWsUrl("https://hey-chatbot-backend.onrender.com/"),
         )
     }
+
+    @Test
+    fun heyChatbotWakePhraseGetsImmediateGreetingLocally() {
+        val resp = AwsWebSocketClient({}, {}, {}, {}).sendAiChat(
+            backendHttpUrl = "https://hey-chatbot-backend.onrender.com",
+            authToken = "hdr.sig",
+            prompt = "Hey Chatbot",
+        )
+        assertTrue(resp.reply.contains("Hey Chatbot"))
+        assertTrue(resp.actions.any { it.type == "save_discussion" })
+    }
 }

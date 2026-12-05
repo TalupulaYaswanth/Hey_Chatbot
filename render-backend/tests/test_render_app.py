@@ -347,6 +347,18 @@ class TestRenderBackend(unittest.TestCase):
             self.assertEqual(m_cb.status_code, 200)
             self.assertIn("heychatbot://auth-callback?code=", m_cb.text)
 
+    def test_hey_chatbot_wake_greeting_and_stateless_chat(self) -> None:
+        token = issue_signed_token("wake-user")
+        wake = self.client.post(
+            "/ai/chat",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"prompt": "Hey Chatbot", "localContext": "Staff note: lab viva at 4 PM"},
+        )
+        self.assertEqual(wake.status_code, 200)
+        self.assertEqual(wake.json()["source"], "wake-greeting")
+        self.assertIn("Hey Chatbot", wake.json()["reply"])
+        self.assertEqual(self.client.get("/discussions", headers={"Authorization": f"Bearer {token}"}).json()["discussions"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -116,6 +116,72 @@ class DiscussionsStore(private val context: Context) :
         return finalRec
     }
 
+    fun appendMessage(discussionId: String, role: String, text: String): DiscussionRecord? {
+        val existing = getDiscussion(discussionId) ?: return null
+        val now = System.currentTimeMillis() / 1000L
+        val cleanText = text.trim()
+        if (cleanText.isEmpty()) return existing
+        val updatedMsgs = existing.messages + DiscussionMessage(
+            role = role,
+            text = cleanText,
+            tsIso = Instant.ofEpochSecond(now).toString(),
+        )
+        val updatedDraft = existing.copy(messages = updatedMsgs, updatedAt = now)
+        val savedPath = writeLocalFiles(updatedDraft).absolutePath
+        val finalRec = updatedDraft.copy(filePath = savedPath)
+        val cv = ContentValues().apply {
+            put("messages_json", encodeMessages(finalRec.messages))
+            put("updated_at", finalRec.updatedAt)
+            put("file_path", finalRec.filePath)
+        }
+        writableDatabase.update("discussions", cv, "discussion_id = ?", arrayOf(discussionId))
+        return finalRec
+    }
+
+    fun getDiscussion(discussionId: String): DiscussionRecord? {
+        readableDatabase.rawQuery(
+            """
+            SELECT discussion_id, user_id, title, category, messages_json, created_at, updated_at, file_path
+            FROM discussions
+            WHERE discussion_id = ?
+            """.trimIndent(),
+            arrayOf(discussionId),
+        ).use { cursor ->
+            if (!cursor.moveToFirst()) return null
+            return DiscussionRecord(
+                discussionId = cursor.getString(0),
+                userId = cursor.getString(1),
+                title = cursor.getString(2),
+                category = cursor.getString(3),
+                messages = decodeMessages(cursor.getString(4)),
+                createdAt = cursor.getLong(5),
+                updatedAt = cursor.getLong(6),
+                filePath = cursor.getString(7),
+            )
+        }
+    }
+
+    fun getOrCreateChatThread(userId: String): DiscussionRecord {
+        val existing = listDiscussions(userId).firstOrNull { it.title == "AI Co-Pilot Chat" }
+        return existing ?: createDiscussion(
+            userId = userId,
+            title = "AI Co-Pilot Chat",
+            category = "GENERAL",
+            initialMessage = "",
+        )
+    }
+
+    fun buildLocalContextSummary(userId: String, maxItems: Int = 6): String {
+        val records = listDiscussions(userId).take(maxItems)
+        if (records.isEmpty()) return ""
+        return buildString {
+            for (rec in records) {
+                val snippet = rec.messages.takeLast(2).joinToString(" | ") { "${it.role}: ${it.text.take(120)}" }
+                appendLine("- [${rec.category}] ${rec.title}: $snippet")
+            }
+        }.trim()
+    }
+
     fun listDiscussions(userId: String): List<DiscussionRecord> {
         val items = mutableListOf<DiscussionRecord>()
         readableDatabase.rawQuery(

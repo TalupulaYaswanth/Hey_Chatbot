@@ -39,6 +39,7 @@ import com.heychatbot.mobile.alarms.MeetingAlarmScheduler
 import com.heychatbot.mobile.network.AssistantAction
 import com.heychatbot.mobile.network.AwsWebSocketClient
 import com.heychatbot.mobile.security.SecureVault
+import com.heychatbot.mobile.storage.DiscussionsStore
 import com.heychatbot.mobile.voice.VoiceCallManager
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
@@ -377,10 +378,16 @@ class FloatingAssistantService : Service() {
         val base = AwsWebSocketClient.deriveHttpBaseUrl(backendHttpUrl)
             ?: "https://hey-chatbot-backend.onrender.com"
         val rawAuth = backendAuthToken.orEmpty()
-        statusLabel?.text = "Asking Hey Chatbot on Render..."
+        statusLabel?.text = "Hey Chatbot is thinking..."
         ioExecutor.execute {
+            val store = DiscussionsStore(this)
+            val uid = SecureVault(this).getSessionUserId() ?: "orb_user"
+            val ctx = store.buildLocalContextSummary(uid)
             val helper = AwsWebSocketClient({}, {}, {}, {})
-            val resp = helper.sendAiChat(base, rawAuth, question)
+            val resp = helper.sendAiChat(base, rawAuth, question, ctx)
+            val thread = store.getOrCreateChatThread(uid)
+            store.appendMessage(thread.discussionId, "user", question)
+            store.appendMessage(thread.discussionId, "assistant", resp.reply)
             mainHandler.post {
                 statusLabel?.text = resp.reply
                 renderAssistantActions(resp.actions)
@@ -414,6 +421,13 @@ class FloatingAssistantService : Service() {
                         "schedule_test_alarm" -> {
                             MeetingAlarmScheduler.scheduleTestAlarm(this@FloatingAssistantService, 5)
                             statusLabel?.text = "Alarm scheduled to ring in 5 seconds."
+                        }
+                        "save_discussion" -> {
+                            val store = DiscussionsStore(this@FloatingAssistantService)
+                            val uid = SecureVault(this@FloatingAssistantService).getSessionUserId() ?: "orb_user"
+                            val note = act.target.trim().ifBlank { statusLabel?.text?.toString() ?: "Saved from Floating Orb" }
+                            store.createDiscussion(uid, note.take(64), "GENERAL", note)
+                            statusLabel?.text = "Saved locally to device discussions."
                         }
                         "stop_orb" -> stopSelf()
                     }

@@ -57,6 +57,16 @@ class TestDiscussionsStore(unittest.TestCase):
             self.assertFalse(md_file.is_file())
             self.assertEqual(store.get_analytics("yash_01")["totalDiscussions"], 1)
 
+            triggered = store.save_chat_and_trigger(
+                user_id="yash_01",
+                prompt="Save staff note: submit OS lab assignment Friday",
+                reply="Saved your staff note locally.",
+                actions=[{"type": "save_discussion", "label": "Save Note Locally", "target": ""}],
+            )
+            self.assertIsNotNone(triggered)
+            self.assertEqual(triggered.category, "ACADEMIC")
+            self.assertIn("OS lab assignment Friday", store.build_local_context_summary("yash_01"))
+
 
 if __name__ == "__main__":
     unittest.main()

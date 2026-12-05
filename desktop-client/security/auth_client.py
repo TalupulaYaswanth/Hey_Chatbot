@@ -561,6 +561,52 @@ class AuthClient:
     def logout(self) -> None:
         self.vault.clear_session()
 
+    def ask_ai_chat(self, prompt: str, local_context: str = "") -> dict[str, Any]:
+        """Stateless AI inference (never persists chat history on Render)."""
+        clean_prompt = prompt.strip()
+        if re.fullmatch(r"(?i)^\s*(?:hi|hello|hey)?[\s,]*hey\s+chat\s*bot[!.,?\s]*$", clean_prompt):
+            return {
+                "reply": "Hey! I'm Hey Chatbot, right here and listening. Ask me anything, give me staff notes or tasks to save locally, or set a wakeup alarm.",
+                "actions": [
+                    {"type": "save_discussion", "label": "Save Note Locally", "target": ""},
+                    {"type": "schedule_test_alarm", "label": "Ring Wakeup Alarm (5s)", "target": "5"},
+                ],
+                "source": "wake-greeting",
+            }
+        base = self._http_base_url()
+        if not base:
+            return {
+                "reply": "Saved your message locally on your device and triggered local checks.",
+                "actions": [{"type": "save_discussion", "label": "Save Note Locally", "target": clean_prompt[:120]}],
+                "source": "offline-local",
+            }
+        token = self.vault.get_secret(KEY_SESSION_TOKEN) or ""
+        if not token or token.startswith("local."):
+            try:
+                dev = self._http_json("POST", "/auth/device-session", {"deviceLabel": "desktop"})
+                token = str(dev.get("sessionToken") or "")
+            except Exception:
+                token = ""
+        if not token:
+            return {
+                "reply": "Hey Chatbot saved this locally on your laptop. Connect online anytime for Gemini AI.",
+                "actions": [{"type": "save_discussion", "label": "Save Note Locally", "target": clean_prompt[:120]}],
+                "source": "offline-local",
+            }
+        try:
+            return self._http_json(
+                "POST",
+                "/ai/chat",
+                {"prompt": clean_prompt, "localContext": local_context[:2000]},
+                bearer_token=token,
+            )
+        except Exception:
+            return {
+                "reply": "Hey Chatbot prepared local triggers on your laptop (saved locally).",
+                "actions": [{"type": "save_discussion", "label": "Save Note Locally", "target": clean_prompt[:120]}],
+                "source": "fallback-local",
+            }
+
     def _upsert_local_profile(
         self,
         profile: UserProfile,

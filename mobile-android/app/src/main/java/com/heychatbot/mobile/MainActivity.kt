@@ -665,20 +665,70 @@ private fun AuthenticatedDrawerWorkspace(
 
     val alerts = remember { mutableStateListOf<TriageAlert>() }
     val meetings = remember { mutableStateListOf<CalendarMeeting>() }
-    val chatFeed = remember {
-        mutableStateListOf(
-            ChatEntry(
-                isUser = false,
-                text = "Hi ${session.displayName}! Tap Call HeyChatbot to speak, or ask me to open Meet/Gmail, ring a wakeup alarm, or start the Floating Sound Orb.",
-                actions = listOf(
-                    AssistantAction("schedule_test_alarm", "Test Wakeup Alarm", "5"),
-                    AssistantAction("open_url", "Open Google Meet", "https://meet.google.com"),
-                ),
+    val discussionsStore = remember(context) { DiscussionsStore(context) }
+    val chatFeed = remember(session.userId) {
+        val list = mutableStateListOf<ChatEntry>()
+        val existingThread = discussionsStore.getOrCreateChatThread(session.userId)
+        if (existingThread.messages.isEmpty()) {
+            list.add(
+                ChatEntry(
+                    isUser = false,
+                    text = "Hi ${session.displayName}! Say or type 'Hey Chatbot' anytime. Conversations, staff notes, and triggers save 100% locally on your device.",
+                    actions = listOf(
+                        AssistantAction("schedule_test_alarm", "Test Wakeup Alarm", "5"),
+                        AssistantAction("open_url", "Open Google Meet", "https://meet.google.com"),
+                    ),
+                )
             )
-        )
+        } else {
+            existingThread.messages.takeLast(30).forEach { msg ->
+                list.add(ChatEntry(isUser = msg.role == "user", text = msg.text))
+            }
+        }
+        list
     }
     var assistantBusy by remember { mutableStateOf(false) }
-    val discussionsStore = remember(context) { DiscussionsStore(context) }
+
+    fun classifyLocalCategory(text: String): String {
+        val lower = text.lowercase()
+        return when {
+            listOf("intern", "placement", "interview", "shortlist", "resume").any { it in lower } -> "INTERNSHIP_URGENT"
+            listOf("meet", "zoom", "teams", "calendar", "alarm", "remind", "schedule").any { it in lower } -> "MEETING_INVITE"
+            listOf("leetcode", "codeforces", "algorithm", "coding", "dsa", "dp", "graph").any { it in lower } -> "CODING_MENTOR"
+            listOf("staff", "professor", "faculty", "assignment", "exam", "class", "lecture", "deadline", "submission").any { it in lower } -> "ACADEMIC"
+            else -> "GENERAL"
+        }
+    }
+
+    fun persistChatAndCreateLocalTrigger(
+        prompt: String,
+        reply: String,
+        actions: List<AssistantAction>,
+    ): String? {
+        val chatThread = discussionsStore.getOrCreateChatThread(session.userId)
+        discussionsStore.appendMessage(chatThread.discussionId, "user", prompt)
+        discussionsStore.appendMessage(chatThread.discussionId, "assistant", reply)
+
+        val lower = prompt.lowercase()
+        val hasTriggerIntent = actions.any { it.type == "save_discussion" } ||
+            listOf("save", "store", "remember", "note", "staff", "track", "monitor", "assignment", "deadline", "internship", "remind")
+                .any { it in lower }
+        if (!hasTriggerIntent) return null
+
+        val cat = classifyLocalCategory(prompt)
+        val cleanTitle = prompt
+            .replace(Regex("(?i)^(?:hey\\s+chatbot[,:\\s]*|save|store|remember|note|track|monitor)\\s*"), "")
+            .trim()
+            .ifBlank { "Monitored Update" }
+            .take(64)
+        val rec = discussionsStore.createDiscussion(
+            userId = session.userId,
+            title = cleanTitle,
+            category = cat,
+            initialMessage = "Saved locally from chat:\nUser: $prompt\nHey Chatbot: $reply",
+        )
+        return rec.title
+    }
 
     val settingsRefreshLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -692,6 +742,15 @@ private fun AuthenticatedDrawerWorkspace(
         when (act.type) {
             "open_url" -> onLaunchTrustedUrl(act.target)
             "schedule_test_alarm" -> MeetingAlarmScheduler.scheduleTestAlarm(context, 5)
+            "save_discussion" -> {
+                val content = act.target.trim().ifBlank { "Saved from Hey Chatbot" }
+                discussionsStore.createDiscussion(
+                    userId = session.userId,
+                    title = content.take(64),
+                    category = classifyLocalCategory(content),
+                    initialMessage = content,
+                )
+            }
             "start_orb" -> if (overlayGranted) {
                 onStartFloatingOrb()
             } else {
@@ -719,19 +778,31 @@ private fun AuthenticatedDrawerWorkspace(
         chatFeed.add(ChatEntry(isUser = true, text = prompt))
         assistantBusy = true
         scope.launch {
+            val localCtx = withContext(Dispatchers.IO) {
+                discussionsStore.buildLocalContextSummary(session.userId)
+            }
             val httpBase = AwsWebSocketClient.deriveHttpBaseUrl(
                 vault.getHttpApiUrl(),
             ) ?: vault.getHttpApiUrl()
             val authTok = vault.getSessionToken() ?: vault.getWsAuthToken().orEmpty()
             val result = withContext(Dispatchers.IO) {
-                AwsWebSocketClient({}, {}, {}, {}).sendAiChat(httpBase, authTok, prompt)
+                AwsWebSocketClient({}, {}, {}, {}).sendAiChat(httpBase, authTok, prompt, localCtx)
+            }
+            val triggeredTitle = withContext(Dispatchers.IO) {
+                persistChatAndCreateLocalTrigger(prompt, result.reply, result.actions)
             }
             assistantBusy = false
+            val finalActions = buildList {
+                addAll(result.actions)
+                if (triggeredTitle != null && none { it.type == "open_tab" }) {
+                    add(AssistantAction("open_tab", "Saved Locally: View Charts", "charts"))
+                }
+            }
             chatFeed.add(
                 ChatEntry(
                     isUser = false,
                     text = result.reply,
-                    actions = result.actions,
+                    actions = finalActions,
                 )
             )
             if (speakResponse) {
@@ -1401,11 +1472,11 @@ private fun AssistantTab(
         }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val quickCmds = listOf(
+                "Hey Chatbot",
+                "Save staff note locally",
                 "Ring wakeup alarm",
                 "Open Google Meet",
                 "Start Floating Orb",
-                "Open Gmail Inbox",
-                "View Charts",
             )
             items(quickCmds) { cmd ->
                 FilterChip(
@@ -1432,7 +1503,7 @@ private fun AssistantTab(
                 ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            if (entry.isUser) "You" else "Hey Chatbot (Server AI)",
+                            if (entry.isUser) "You" else "Hey Chatbot (Local Memory)",
                             style = MaterialTheme.typography.labelSmall,
                             color = if (entry.isUser) Color(0xFF94A3B8) else primaryAccent,
                             fontWeight = FontWeight.Bold,

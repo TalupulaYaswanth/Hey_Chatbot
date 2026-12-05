@@ -26,6 +26,7 @@ class VoiceCallManager(
     private var recognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private var pendingSpeech: String? = null
     var isCallActive: Boolean = false
         private set
 
@@ -34,6 +35,11 @@ class VoiceCallManager(
             if (status == TextToSpeech.SUCCESS) {
                 tts?.language = Locale.getDefault()
                 ttsReady = true
+                val queued = pendingSpeech
+                pendingSpeech = null
+                if (!queued.isNullOrBlank()) {
+                    speakReply(queued)
+                }
             }
         }
         tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
@@ -74,8 +80,17 @@ class VoiceCallManager(
 
     fun speakReply(text: String) {
         val clean = text.trim()
-        if (!ttsReady || clean.isBlank()) {
+        if (clean.isBlank()) {
             resumeAfterSpeak()
+            return
+        }
+        if (!ttsReady) {
+            pendingSpeech = clean
+            if (isCallActive) {
+                mainHandler.postDelayed({
+                    if (!ttsReady && isCallActive) resumeAfterSpeak()
+                }, 1200)
+            }
             return
         }
         mainHandler.post {
@@ -115,12 +130,12 @@ class VoiceCallManager(
                             if (isCallActive) mainHandler.postDelayed({ beginListening() }, 350)
                             return
                         }
-                        val cleaned = spoken
-                            .replace(Regex("(?i)^hey\\s+chat\\s*bot[,:\\s]*"), "")
+                        val stripped = spoken
+                            .replace(Regex("(?i)^(?:hi|hello|hey)?[\\s,]*hey\\s+chat\\s*bot[,:\\s]*"), "")
                             .trim()
-                            .ifBlank { "Hello Hey Chatbot, how can you help?" }
+                        val query = if (stripped.isBlank()) "Hey Chatbot" else stripped
                         onStateChanged("Thinking...")
-                        onSpokenQuery(cleaned)
+                        onSpokenQuery(query)
                     }
                 })
                 val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {

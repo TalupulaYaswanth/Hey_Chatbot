@@ -476,22 +476,46 @@ def _infer_assistant_actions(prompt: str, extra_text: str = "") -> list[dict[str
         _push("open_url", "Open Codeforces", "https://codeforces.com")
     if "zoom" in lower:
         _push("open_url", "Open Zoom", "https://zoom.us")
+    if any(w in lower for w in ("save", "store", "remember", "note", "staff", "track", "monitor", "assignment", "deadline")):
+        _push("save_discussion", "Save Note Locally", prompt[:120].strip())
     if any(w in lower for w in ("chart", "analytics", "discussion", "history")):
         _push("open_tab", "View Charts & Discussions", "charts")
     return actions[:4]
 
 
-def _chat_payload(prompt: str) -> dict[str, Any]:
+_RE_HEY_CHATBOT_WAKE = re.compile(r"(?i)^\s*(?:hi|hello|hey)?[\s,]*hey\s+chat\s*bot[!.,?\s]*$")
+
+
+def _chat_payload(prompt: str, local_context: str = "") -> dict[str, Any]:
+    """Stateless AI inference (never persists chat history on Render)."""
     clean_actions: list[dict[str, str]] = []
+    if _RE_HEY_CHATBOT_WAKE.match(prompt):
+        return {
+            "reply": "Hey! I'm Hey Chatbot, right here and listening. Ask me anything, give me staff notes or tasks to save locally, or tell me to set an alarm.",
+            "actions": [
+                {"type": "save_discussion", "label": "Save Note Locally", "target": ""},
+                {"type": "schedule_test_alarm", "label": "Ring Wakeup Alarm (5s)", "target": "5"},
+            ],
+            "source": "wake-greeting",
+        }
+
     reply = ""
     source = "gemini"
     error_detail = ""
+    context_block = (
+        f"\nUser's device-local stored notes & monitored context (for reference only, do not store on server):\n{local_context[:2000]}\n"
+        if local_context.strip()
+        else ""
+    )
     try:
         sys_prompt = (
             "You are Hey Chatbot, a concise Android & Desktop AI Co-Pilot. "
-            "Answer clearly in 1-3 short sentences and return actionable mobile triggers in `actions` "
+            "Chat memory and saved discussions live strictly on the user's local device, never on Render. "
+            "Monitor and understand the user's staff updates, internships, coursework, meetings, and coding goals using their local context. "
+            "Answer clearly in 1-3 short sentences and return actionable local triggers in `actions` "
             "using only types: open_url (HTTPS meet.google.com, zoom.us, teams.microsoft.com, mail.google.com, "
-            "calendar.google.com, codeforces.com, leetcode.com), schedule_test_alarm, start_orb, open_tab.\n"
+            "calendar.google.com, codeforces.com, leetcode.com), schedule_test_alarm, start_orb, open_tab, save_discussion.\n"
+            f"{context_block}"
             f"User request: {prompt[:3000]}"
         )
         try:
@@ -516,17 +540,20 @@ def _chat_payload(prompt: str) -> dict[str, Any]:
         except Exception as schema_exc:
             logger.warning("Structured AI chat fell back to plain generation: %s", schema_exc)
             plain_res = _generate_with_flash_fallback(
-                contents=f"You are Hey Chatbot mobile assistant. Answer briefly:\n{prompt[:3000]}"
+                contents=f"You are Hey Chatbot assistant. Answer briefly:\n{context_block}{prompt[:3000]}"
             )
             reply = redact_sensitive_text(plain_res.text or "")[:1500]
     except Exception as exc:
         logger.warning("Gemini AI chat fallback triggered: %s", exc)
         source = f"fallback:{type(exc).__name__}"
         error_detail = redact_sensitive_text(str(exc))[:240]
-        reply = (
-            "Assistant actions prepared locally for your request. "
-            "Tap any action button below."
-        )
+        inferred = _infer_assistant_actions(prompt)
+        if any(a["type"] == "save_discussion" for a in inferred):
+            reply = "Got it! Triggered local storage on your device so your note and conversation stay saved locally."
+        elif any(a["type"] == "schedule_test_alarm" for a in inferred):
+            reply = "Scheduled your local wakeup alarm trigger and saved this interaction on your device."
+        else:
+            reply = "Hey Chatbot received your request and prepared your local triggers below."
 
     if not clean_actions:
         clean_actions = _infer_assistant_actions(prompt, reply)
@@ -1045,10 +1072,11 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         if not token or not verify_bearer_token(token):
             raise HTTPException(status_code=401, detail="Unauthorized AI request")
         prompt = str(body.get("prompt") or "").strip()
+        local_ctx = str(body.get("localContext") or "").strip()
         if not prompt:
             raise HTTPException(status_code=400, detail="prompt is required")
         try:
-            return await asyncio.to_thread(_chat_payload, prompt)
+            return await asyncio.to_thread(_chat_payload, prompt, local_ctx)
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"AI request failed: {exc}") from exc
 
@@ -1116,10 +1144,11 @@ def create_app(db_path: Path | None = None) -> FastAPI:
                         await ws.send_text(json.dumps({"action": "error", "message": str(exc)}))
                 elif action == "ai_chat":
                     prompt = str((data or {}).get("prompt") or "").strip()
+                    local_ctx = str((data or {}).get("localContext") or "").strip()
                     if not prompt:
                         await ws.send_text(json.dumps({"action": "error", "message": "prompt is required"}))
                     else:
-                        chat_res = await asyncio.to_thread(_chat_payload, prompt)
+                        chat_res = await asyncio.to_thread(_chat_payload, prompt, local_ctx)
                         await ws.send_text(json.dumps({"action": "ai_reply", **chat_res}))
                 else:
                     await ws.send_text(json.dumps({"action": "ack", "receivedAction": action}))

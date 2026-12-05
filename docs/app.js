@@ -300,33 +300,11 @@
   };
 
   const syncDiscussionsFromBackend = async () => {
-    try {
-      const tok = await ensureSessionToken();
-      const res = await fetch(`${resolveApiBase()}/discussions`, {
-        headers: { Authorization: `Bearer ${tok}` }
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      if (dbSyncPill) dbSyncPill.textContent = "Synced with Render SQLite DB";
-      renderAnalyticsAndList(data.discussions || [], data.analytics || null);
-    } catch (_) {
-      if (dbSyncPill) dbSyncPill.textContent = "Local Cache Mode";
-      renderAnalyticsAndList(loadLocalDiscussions());
-    }
+    if (dbSyncPill) dbSyncPill.textContent = "Local Device Storage Active";
+    renderAnalyticsAndList(loadLocalDiscussions());
   };
 
   const deleteDiscussion = async (id) => {
-    try {
-      const tok = await ensureSessionToken();
-      const res = await fetch(`${resolveApiBase()}/discussions/${encodeURIComponent(id)}`, {
-        method: "DELETE",
-        headers: { Authorization: `Bearer ${tok}` }
-      });
-      if (res.ok) {
-        await syncDiscussionsFromBackend();
-        return;
-      }
-    } catch (_) {}
     const next = loadLocalDiscussions().filter((d) => (d.discussionId || d.id) !== id);
     saveLocalDiscussions(next);
     renderAnalyticsAndList(next);
@@ -341,24 +319,6 @@
     if (!title) return;
     const category = catEl.value;
     const notes = notesEl.value.trim();
-
-    try {
-      const tok = await ensureSessionToken();
-      const res = await fetch(`${resolveApiBase()}/discussions`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${tok}`
-        },
-        body: JSON.stringify({ title, category, notes })
-      });
-      if (res.ok) {
-        titleEl.value = "";
-        notesEl.value = "";
-        await syncDiscussionsFromBackend();
-        return;
-      }
-    } catch (_) {}
 
     const next = loadLocalDiscussions();
     next.unshift({

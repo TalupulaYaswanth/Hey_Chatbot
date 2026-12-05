@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import re
 import sqlite3
 import time
 import uuid
@@ -303,3 +304,60 @@ class DiscussionsStore:
             "last7Days": last_7_days,
             "storageDir": str(self._user_dir(user_id)),
         }
+
+    def get_or_create_chat_thread(self, user_id: str) -> DiscussionRecord:
+        existing = next((r for r in self.list_discussions(user_id) if r.title == "AI Co-Pilot Chat"), None)
+        return existing or self.create_discussion(user_id=user_id, title="AI Co-Pilot Chat", category="GENERAL")
+
+    @staticmethod
+    def classify_category(text: str) -> str:
+        lower = text.lower()
+        if any(w in lower for w in ("intern", "placement", "interview", "shortlist", "resume")):
+            return "INTERNSHIP_URGENT"
+        if any(w in lower for w in ("meet", "zoom", "teams", "calendar", "alarm", "remind", "schedule")):
+            return "MEETING_INVITE"
+        if any(w in lower for w in ("leetcode", "codeforces", "algorithm", "coding", "dsa", "dp", "graph")):
+            return "CODING_MENTOR"
+        if any(w in lower for w in ("staff", "professor", "faculty", "assignment", "exam", "class", "lecture", "deadline", "submission")):
+            return "ACADEMIC"
+        return "GENERAL"
+
+    def build_local_context_summary(self, user_id: str, max_items: int = 6) -> str:
+        records = self.list_discussions(user_id)[:max_items]
+        lines: list[str] = []
+        for rec in records:
+            snippet = " | ".join(f"{m.get('role', 'user')}: {str(m.get('text', ''))[:120]}" for m in rec.messages[-2:])
+            lines.append(f"- [{rec.category}] {rec.title}: {snippet}")
+        return "\n".join(lines)
+
+    def save_chat_and_trigger(
+        self,
+        user_id: str,
+        prompt: str,
+        reply: str,
+        actions: list[dict[str, Any]] | None = None,
+    ) -> DiscussionRecord | None:
+        thread = self.get_or_create_chat_thread(user_id)
+        if prompt.strip():
+            self.append_message(thread.discussion_id, "user", prompt)
+        if reply.strip():
+            self.append_message(thread.discussion_id, "assistant", reply)
+
+        lower = prompt.lower()
+        has_trigger = any((a.get("type") == "save_discussion") for a in (actions or [])) or any(
+            w in lower for w in ("save", "store", "remember", "note", "staff", "track", "monitor", "assignment", "deadline", "internship", "remind")
+        )
+        if not has_trigger:
+            return None
+
+        clean_title = re.sub(
+            r"(?i)^(?:hey\s+chatbot[,:\s]*|save|store|remember|note|track|monitor)\s*",
+            "",
+            prompt.strip(),
+        ).strip()[:64] or "Monitored Update"
+        return self.create_discussion(
+            user_id=user_id,
+            title=clean_title,
+            category=self.classify_category(prompt),
+            initial_message=f"Saved locally from chat:\nUser: {prompt}\nHey Chatbot: {reply}",
+        )

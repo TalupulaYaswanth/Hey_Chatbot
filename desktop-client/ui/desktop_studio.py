@@ -17,9 +17,10 @@ import re
 import sys
 import threading
 import tkinter as tk
+import webbrowser
 from pathlib import Path
 from tkinter import filedialog, messagebox
-from typing import Callable
+from typing import Any, Callable
 
 from PIL import Image, ImageOps, ImageTk
 
@@ -27,7 +28,7 @@ DESKTOP_ROOT = Path(__file__).resolve().parents[1]
 if str(DESKTOP_ROOT) not in sys.path:
     sys.path.insert(0, str(DESKTOP_ROOT))
 
-from actions.safe_tools import SafeToolContext, toggle_screen_mentor  # noqa: E402
+from actions.safe_tools import SafeToolContext, toggle_screen_mentor, validate_trusted_https_url  # noqa: E402
 from security.auth_client import AuthClient, UserProfile  # noqa: E402
 from security.onboarding import KEY_LAUNCH_PERMISSIONS_PROMPTED  # noqa: E402
 from security.vault import KEY_USER_EMAIL, SecretVault  # noqa: E402
@@ -35,6 +36,7 @@ from storage.discussions_store import DISCUSSION_CATEGORIES, DiscussionsStore  #
 from ui.branding import render_circular_avatar, render_logo_image  # noqa: E402
 from ui.charts import draw_bar_chart, draw_donut_chart  # noqa: E402
 from voice.wake_word import WakeWordGate  # noqa: E402
+from voice.windows_speech import listen_once_speech, speak_text_async  # noqa: E402
 
 BG_DARK = "#070B14"
 SIDEBAR_BG = "#0F172A"
@@ -65,12 +67,14 @@ class SiriGravityOverlay:
         tool_ctx: SafeToolContext,
         on_kill_switch: Callable[[], None],
         on_open_studio: Callable[[], None],
+        on_talk_trigger: Callable[[], None] | None = None,
     ) -> None:
         self.parent = parent
         self.gate = gate
         self.tool_ctx = tool_ctx
         self.on_kill_switch = on_kill_switch
         self.on_open_studio = on_open_studio
+        self.on_talk_trigger = on_talk_trigger
         self.window: tk.Toplevel | None = None
         self.accent_hex = "#10B981"
         self._orb_photo: ImageTk.PhotoImage | None = None
@@ -178,6 +182,8 @@ class SiriGravityOverlay:
             self.gate.clear_emergency_mute()
         self.gate.trigger_push_to_talk()
         self._update_status_text()
+        if self.on_talk_trigger is not None:
+            self.on_talk_trigger()
 
     def _on_toggle_screen(self) -> None:
         if self.gate.is_emergency_muted:
@@ -254,13 +260,103 @@ class HeyChatbotDesktopStudio:
         self._avatar_large: ImageTk.PhotoImage | None = None
         self._active_profile: UserProfile | None = self.auth_client.current_session_profile()
         self._active_page = "copilot"
+        self._voice_busy = False
+        self._chat_busy = False
+        self._chat_entries: list[dict[str, Any]] = []
         self.floating_bar = SiriGravityOverlay(
             parent=self.root,
             gate=self.gate,
             tool_ctx=self.tool_ctx,
             on_kill_switch=self.on_kill_switch,
             on_open_studio=self.bring_to_front,
+            on_talk_trigger=self.trigger_voice_greeting_and_listen,
         )
+
+    def trigger_voice_greeting_and_listen(self) -> None:
+        """Respond when user invokes 'Hey Chatbot' / Talk on desktop and capture voice query."""
+        if self._active_profile is None or self._voice_busy:
+            return
+        self._voice_busy = True
+        self._active_page = "copilot"
+        self.bring_to_front()
+        speak_text_async("Hey! I'm listening.")
+
+        def _worker() -> None:
+            try:
+                spoken = listen_once_speech(timeout_seconds=7)
+                if not spoken:
+                    self.root.after(0, lambda: self._send_copilot_message("Hey Chatbot", speak_reply=True))
+                else:
+                    self.root.after(0, lambda s=spoken: self._send_copilot_message(s, speak_reply=True))
+            finally:
+                self._voice_busy = False
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _execute_local_action(self, act: dict[str, Any]) -> None:
+        profile = self._active_profile
+        act_type = str(act.get("type") or "")
+        target = str(act.get("target") or "")
+        if act_type == "open_url" and validate_trusted_https_url(target):
+            webbrowser.open(target)
+        elif act_type == "schedule_test_alarm":
+            speak_text_async("Hey Chatbot reminder alarm triggered!")
+            messagebox.showinfo("Hey Chatbot Alarm", "Local wakeup/reminder alarm triggered!")
+        elif act_type == "save_discussion" and profile is not None:
+            note = target.strip() or "Saved from Hey Chatbot"
+            self.discussions_store.create_discussion(
+                user_id=profile.user_id,
+                title=note[:64],
+                category=self.discussions_store.classify_category(note),
+                initial_message=note,
+            )
+            self._render()
+        elif act_type == "start_orb":
+            self.floating_bar.show()
+        elif act_type == "stop_orb":
+            self.floating_bar.hide()
+        elif act_type == "open_tab":
+            self._active_page = "discussions" if target == "charts" else ("meetings" if target == "meetings" else "copilot")
+            self._render()
+
+    def _send_copilot_message(self, raw_prompt: str, speak_reply: bool = False) -> None:
+        profile = self._active_profile
+        prompt = raw_prompt.strip()
+        if profile is None or not prompt or self._chat_busy:
+            return
+        self._chat_busy = True
+        self._chat_entries.append({"is_user": True, "text": prompt, "actions": []})
+        if self._active_page == "copilot":
+            self._render()
+
+        def _worker() -> None:
+            local_ctx = self.discussions_store.build_local_context_summary(profile.user_id)
+            res = self.auth_client.ask_ai_chat(prompt, local_context=local_ctx)
+            reply = str(res.get("reply") or "Ready to assist.")
+            actions = list(res.get("actions") or [])
+            saved_rec = self.discussions_store.save_chat_and_trigger(
+                user_id=profile.user_id,
+                prompt=prompt,
+                reply=reply,
+                actions=actions,
+            )
+            if saved_rec is not None and not any(a.get("type") == "open_tab" for a in actions):
+                actions.append({"type": "open_tab", "label": "Saved Locally: View Charts", "target": "charts"})
+            if speak_reply:
+                speak_text_async(reply)
+
+            def _done() -> None:
+                self._chat_busy = False
+                self._chat_entries.append({"is_user": False, "text": reply, "actions": actions})
+                for auto_act in actions:
+                    if auto_act.get("type") in ("schedule_test_alarm", "start_orb"):
+                        self._execute_local_action(auto_act)
+                        break
+                self._render()
+
+            self.root.after(0, _done)
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def bring_to_front(self) -> None:
         self.root.deiconify()
@@ -660,6 +756,7 @@ class HeyChatbotDesktopStudio:
             self.on_kill_switch()
             self.auth_client.logout()
             self._active_profile = None
+            self._chat_entries = []
             if self.on_logged_out_cb is not None:
                 self.on_logged_out_cb()
             self._render()
@@ -688,44 +785,175 @@ class HeyChatbotDesktopStudio:
 
             page = self._active_page
             if page == "copilot":
+                if not self._chat_entries:
+                    thread = self.discussions_store.get_or_create_chat_thread(profile.user_id)
+                    if thread.messages:
+                        for m in thread.messages[-20:]:
+                            self._chat_entries.append(
+                                {"is_user": m.get("role") == "user", "text": m.get("text", ""), "actions": []}
+                            )
+                    else:
+                        self._chat_entries.append(
+                            {
+                                "is_user": False,
+                                "text": f"Hi {profile.display_name}! Say or type 'Hey Chatbot' anytime. Conversations, staff notes, and triggers save locally on your laptop.",
+                                "actions": [
+                                    {"type": "schedule_test_alarm", "label": "Test Wakeup Alarm", "target": "5"},
+                                    {"type": "open_url", "label": "Open Google Meet", "target": "https://meet.google.com"},
+                                ],
+                            }
+                        )
+
                 tk.Label(
                     content,
-                    text="Gravity / Siri-Style Desktop Co-Pilot",
+                    text="Hey Chatbot Co-Pilot (Local Memory & Triggers)",
                     font=("Segoe UI", 17, "bold"),
                     bg=BG_DARK,
                     fg=FG_PRIMARY,
                 ).pack(anchor="w")
                 tk.Label(
                     content,
-                    text="Your floating AI pill stays anchored over any app. Mic audio remains offline until wake word > 0.5 or Push-to-Talk.",
+                    text="Say 'Hey Chatbot' or type below. All chat history, staff notes, and monitored topics save locally in your device files.",
                     font=("Segoe UI", 9),
                     bg=BG_DARK,
                     fg=FG_MUTED,
-                ).pack(anchor="w", pady=(4, 16))
+                    wraplength=640,
+                    justify="left",
+                ).pack(anchor="w", pady=(4, 12))
 
                 btn_row = tk.Frame(content, bg=BG_DARK)
-                btn_row.pack(anchor="w")
+                btn_row.pack(fill="x", pady=(0, 10))
                 tk.Button(
                     btn_row,
-                    text="Show Floating Siri/Gravity Bar",
-                    command=self.floating_bar.show,
+                    text="Say 'Hey Chatbot' (Voice)",
+                    command=self.trigger_voice_greeting_and_listen,
                     bg=accent,
                     fg="#05130D",
                     relief="flat",
                     font=("Segoe UI", 9, "bold"),
-                    padx=16,
-                    pady=9,
-                ).pack(side="left", padx=(0, 8))
+                    padx=12,
+                    pady=7,
+                ).pack(side="left", padx=(0, 6))
+                tk.Button(
+                    btn_row,
+                    text="Show Floating Bar",
+                    command=self.floating_bar.show,
+                    bg=CARD_BG,
+                    fg=FG_PRIMARY,
+                    relief="flat",
+                    font=("Segoe UI", 8, "bold"),
+                    padx=10,
+                    pady=7,
+                ).pack(side="left", padx=(0, 6))
                 tk.Button(
                     btn_row,
                     text="Hide Floating Bar",
                     command=self.floating_bar.hide,
                     bg=CARD_BG,
-                    fg=FG_PRIMARY,
+                    fg=FG_MUTED,
                     relief="flat",
-                    font=("Segoe UI", 9),
+                    font=("Segoe UI", 8),
+                    padx=10,
+                    pady=7,
+                ).pack(side="left")
+
+                quick_row = tk.Frame(content, bg=BG_DARK)
+                quick_row.pack(fill="x", pady=(0, 10))
+                for q_lbl, q_prompt in [
+                    ("Hey Chatbot", "Hey Chatbot"),
+                    ("Save Staff Note", "Save staff note: check lab schedule locally"),
+                    ("Ring Alarm", "Ring wakeup alarm"),
+                    ("Open Meet", "Open Google Meet"),
+                ]:
+                    tk.Button(
+                        quick_row,
+                        text=q_lbl,
+                        command=lambda p=q_prompt: self._send_copilot_message(p),
+                        bg=CARD_BG,
+                        fg=ACCENT_BLUE,
+                        relief="flat",
+                        font=("Segoe UI", 8, "bold"),
+                        padx=10,
+                        pady=5,
+                    ).pack(side="left", padx=(0, 6))
+
+                for entry in self._chat_entries[-12:]:
+                    is_u = bool(entry.get("is_user"))
+                    card_c = tk.Frame(
+                        content,
+                        bg=SIDEBAR_BG if not is_u else CARD_BG,
+                        padx=12,
+                        pady=10,
+                        highlightbackground=accent if not is_u else BORDER_COLOR,
+                        highlightthickness=1,
+                    )
+                    card_c.pack(fill="x", pady=4)
+                    tk.Label(
+                        card_c,
+                        text="You" if is_u else "Hey Chatbot (Local Memory)",
+                        font=("Segoe UI", 8, "bold"),
+                        bg=card_c["bg"],
+                        fg=FG_MUTED if is_u else accent,
+                    ).pack(anchor="w")
+                    tk.Label(
+                        card_c,
+                        text=str(entry.get("text", "")),
+                        font=("Segoe UI", 9),
+                        bg=card_c["bg"],
+                        fg=FG_PRIMARY,
+                        wraplength=600,
+                        justify="left",
+                        anchor="w",
+                    ).pack(fill="x", pady=(3, 0))
+                    acts = entry.get("actions") or []
+                    if acts:
+                        arow = tk.Frame(card_c, bg=card_c["bg"])
+                        arow.pack(anchor="w", pady=(6, 0))
+                        for act in acts:
+                            tk.Button(
+                                arow,
+                                text=str(act.get("label") or act.get("type")),
+                                command=lambda a=act: self._execute_local_action(a),
+                                bg=accent,
+                                fg="#05130D",
+                                relief="flat",
+                                font=("Segoe UI", 8, "bold"),
+                                padx=8,
+                                pady=4,
+                            ).pack(side="left", padx=(0, 6))
+
+                input_row = tk.Frame(content, bg=BG_DARK, pady=10)
+                input_row.pack(fill="x")
+                chat_v = tk.StringVar()
+                chat_entry = tk.Entry(
+                    input_row,
+                    textvariable=chat_v,
+                    bg=INPUT_BG,
+                    fg=FG_PRIMARY,
+                    insertbackground=FG_PRIMARY,
+                    relief="flat",
+                    font=("Segoe UI", 10),
+                )
+                chat_entry.pack(side="left", fill="x", expand=True, ipady=6, padx=(0, 8))
+
+                def _submit_chat(_e: object = None) -> None:
+                    msg = chat_v.get().strip()
+                    if msg:
+                        chat_v.set("")
+                        self._send_copilot_message(msg)
+
+                chat_entry.bind("<Return>", _submit_chat)
+                tk.Button(
+                    input_row,
+                    text="Send" if not self._chat_busy else "...",
+                    state="disabled" if self._chat_busy else "normal",
+                    command=_submit_chat,
+                    bg=accent,
+                    fg="#05130D",
+                    relief="flat",
+                    font=("Segoe UI", 9, "bold"),
                     padx=16,
-                    pady=9,
+                    pady=7,
                 ).pack(side="left")
 
             elif page == "discussions":

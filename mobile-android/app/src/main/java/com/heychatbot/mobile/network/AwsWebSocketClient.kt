@@ -124,10 +124,25 @@ class AwsWebSocketClient(
         }.getOrNull()
     }
 
-    fun sendAiChat(backendHttpUrl: String, authToken: String, prompt: String): AssistantChatResponse {
+    fun sendAiChat(
+        backendHttpUrl: String,
+        authToken: String,
+        prompt: String,
+        localContext: String = "",
+    ): AssistantChatResponse {
+        val wakeRegex = Regex("(?i)^\\s*(?:hi|hello|hey)?[\\s,]*hey\\s+chat\\s*bot[!.,?\\s]*$")
+        if (wakeRegex.matches(prompt)) {
+            return AssistantChatResponse(
+                reply = "Hey! I'm Hey Chatbot, right here and listening. Ask me anything, save staff notes locally, or set a wakeup alarm.",
+                actions = listOf(
+                    AssistantAction("save_discussion", "Save Note Locally", ""),
+                    AssistantAction("schedule_test_alarm", "Ring Wakeup Alarm (5s)", "5"),
+                ),
+            )
+        }
         val base = deriveHttpBaseUrl(backendHttpUrl)
             ?: return AssistantChatResponse(
-                reply = "Set your Render backend URL (https://...) in Setup first.",
+                reply = "Unable to reach backend service.",
                 error = "Missing backend URL",
             )
         var bearer = when {
@@ -146,7 +161,10 @@ class AwsWebSocketClient(
             )
         }
 
-        val reqBody = JSONObject().put("prompt", prompt).toString()
+        val reqBody = JSONObject()
+            .put("prompt", prompt)
+            .put("localContext", localContext.take(2000))
+            .toString()
             .toRequestBody("application/json".toMediaType())
         fun postWith(tok: String): AssistantChatResponse? {
             val req = Request.Builder()
