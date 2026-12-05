@@ -680,6 +680,14 @@ private fun AuthenticatedDrawerWorkspace(
     var assistantBusy by remember { mutableStateOf(false) }
     val discussionsStore = remember(context) { DiscussionsStore(context) }
 
+    val settingsRefreshLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        exactAlarmGranted = MeetingAlarmScheduler.canScheduleExactAlarms(context)
+        overlayGranted = Settings.canDrawOverlays(context)
+        batteryUnrestricted = isIgnoringBatteryOptimizations(context)
+    }
+
     fun executeAssistantAction(act: AssistantAction) {
         when (act.type) {
             "open_url" -> onLaunchTrustedUrl(act.target)
@@ -783,13 +791,6 @@ private fun AuthenticatedDrawerWorkspace(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             results[Manifest.permission.POST_NOTIFICATIONS]?.let { notifGranted = it }
         }
-    }
-    val settingsRefreshLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) {
-        exactAlarmGranted = MeetingAlarmScheduler.canScheduleExactAlarms(context)
-        overlayGranted = Settings.canDrawOverlays(context)
-        batteryUnrestricted = isIgnoringBatteryOptimizations(context)
     }
 
     LaunchedEffect(session.userId) {
