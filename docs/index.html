@@ -3,39 +3,46 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Hey Chatbot — AI Co-Pilot Download & Live Portal</title>
-  <meta name="description" content="Download Hey Chatbot for Windows Laptop (.exe) and Android (.apk). Floating Sound Orb, Sleep-Wake Meeting Alarms, Privacy Auto-Pause, and Render-powered Backend." />
+  <title>Hey Chatbot — Gemini-Powered Antigravity Co-Pilot</title>
+  <meta name="description" content="Hey Chatbot: Your floating circular AI co-pilot for Windows Laptop (.exe) and Android (.apk) with spoken step-by-step screen guidance, 2-option App & Link triggers, and local-first privacy." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
+  <div class="cosmos-bg" aria-hidden="true"></div>
+  <div class="grid-veil" aria-hidden="true"></div>
+
   <header class="topbar">
     <div class="container topbar-inner">
       <a href="#top" class="brand">
         <span class="logo-orb" aria-hidden="true">
-          <svg viewBox="0 0 64 64" width="36" height="36">
+          <svg viewBox="0 0 64 64" width="34" height="34">
             <defs>
               <linearGradient id="orbGrad" x1="0" y1="0" x2="1" y2="1">
                 <stop offset="0%" stop-color="var(--accent)" />
-                <stop offset="100%" stop-color="#38BDF8" />
+                <stop offset="55%" stop-color="#38BDF8" />
+                <stop offset="100%" stop-color="#C084FC" />
               </linearGradient>
             </defs>
-            <circle cx="32" cy="32" r="28" fill="#0F172A" stroke="url(#orbGrad)" stroke-width="4" />
+            <circle cx="32" cy="32" r="28" fill="#060A14" stroke="url(#orbGrad)" stroke-width="3.5" />
             <rect x="20" y="24" width="5" height="16" rx="2.5" fill="var(--accent)" />
-            <rect x="29.5" y="16" width="5" height="32" rx="2.5" fill="#F8FAFC" />
-            <rect x="39" y="22" width="5" height="20" rx="2.5" fill="#38BDF8" />
+            <rect x="29.5" y="15" width="5" height="34" rx="2.5" fill="#F8FAFC" />
+            <rect x="39" y="21" width="5" height="22" rx="2.5" fill="#38BDF8" />
           </svg>
         </span>
         <div>
           <strong>Hey Chatbot</strong>
-          <span class="badge">v1.0 • Render &amp; Cross-Platform</span>
+          <span class="badge">Gemini Antigravity Platform</span>
         </div>
       </a>
 
       <nav class="nav-links" aria-label="Primary Navigation">
-        <a href="#download">Download</a>
-        <a href="#interactive">Interactive Studio</a>
-        <a href="#features">Capabilities</a>
-        <a href="#backend">Backend Status</a>
+        <a href="#bento">Capabilities</a>
+        <a href="#download">Releases</a>
+        <a href="#interactive">Web Playground</a>
+        <a href="#backend">Cloud Health</a>
         <a href="https://github.com/TalupulaYaswanth/Hey_Chatbot" target="_blank" rel="noopener">GitHub</a>
       </nav>
 
@@ -50,273 +57,276 @@
   </header>
 
   <main id="top">
-    <!-- Hero & Direct Downloads -->
+    <!-- Antigravity Orbital Hero -->
     <section class="hero">
       <div class="container hero-grid">
         <div class="hero-copy">
-          <div class="pill-tag">Render Cloud Backend • Windows EXE • Android APK</div>
-          <h1>Your Privacy-First <span class="accent-text">Voice, Alarm &amp; Screen</span> Co-Pilot</h1>
+          <div class="pill-tag">
+            <span class="pulse-dot" aria-hidden="true"></span>
+            Gemini Voice • Screen Observer • Local Triggers
+          </div>
+          <h1>
+            Intelligence that <span class="gravity-gradient">orbits your screen.</span>
+          </h1>
           <p class="lead">
-            Hey Chatbot watches for urgent placement &amp; internship emails, triggers sleep-proof meeting alarms that wake your phone and launch verified Meet/Zoom/Teams links, floats a Gemini Sound Orb over any screen, and keeps every discussion stored locally with live customizable charts.
+            Say <strong>"Hey Chatbot"</strong> on Windows or Android. A circular floating orb observes what you are doing, guides you step-by-step through your speakers, runs local App &amp; Link triggers, and keeps every conversation strictly on your device.
           </p>
 
           <div id="download" class="download-actions">
-            <button class="btn btn-primary" data-download="windows">
-              <span class="btn-title">Download for Windows Laptop</span>
-              <span class="btn-sub">HeyChatbot-Windows.exe • Standalone Portable EXE</span>
+            <button class="btn btn-primary btn-pill" data-download="windows">
+              <span class="btn-title">Download for Windows</span>
+              <span class="btn-sub">HeyChatbot-Windows.exe</span>
             </button>
-            <button class="btn btn-secondary" data-download="android">
-              <span class="btn-title">Download for Android Mobile</span>
-              <span class="btn-sub">HeyChatbot-Android.apk • Android 8.0+ (API 26+)</span>
+            <button class="btn btn-secondary btn-pill" data-download="android">
+              <span class="btn-title">Download for Android</span>
+              <span class="btn-sub">HeyChatbot-Android.apk</span>
             </button>
           </div>
 
           <div class="download-meta">
-            <span>Direct builds via GitHub Releases &amp; CI</span>
-            <span>•</span>
+            <span>CI-Verified Builds</span>
+            <span>/</span>
             <a href="https://github.com/TalupulaYaswanth/Hey_Chatbot/releases/tag/latest" target="_blank" rel="noopener">Latest Release</a>
-            <span>•</span>
-            <a href="https://github.com/TalupulaYaswanth/Hey_Chatbot/actions" target="_blank" rel="noopener">CI Artifacts</a>
+            <span>/</span>
+            <a href="https://github.com/TalupulaYaswanth/Hey_Chatbot/actions" target="_blank" rel="noopener">Build Pipeline</a>
           </div>
         </div>
 
-        <!-- Live Interactive Sound Orb & Quick Telemetry Card -->
+        <!-- Gravity Orbital Stage -->
         <div class="hero-visual">
           <div class="glass-card orb-stage">
-            <div class="orb-ring"></div>
-            <div class="orb-core" id="demoOrbBtn" role="button" tabindex="0" title="Click to test Sound Orb analysis">
-              <svg viewBox="0 0 64 64" width="60" height="60">
-                <rect x="18" y="24" width="5" height="16" rx="2.5" fill="var(--accent)" />
-                <rect x="29.5" y="14" width="5" height="36" rx="2.5" fill="#FFFFFF" />
-                <rect x="41" y="21" width="5" height="22" rx="2.5" fill="#38BDF8" />
-              </svg>
+            <div class="orbit-system">
+              <div class="orbit-ring outer" aria-hidden="true"></div>
+              <div class="orbit-ring inner" aria-hidden="true"></div>
+              <div class="orb-glow" aria-hidden="true"></div>
+              <div class="orb-core" id="demoOrbBtn" role="button" tabindex="0" title="Click to simulate floating orb screen guidance">
+                <svg viewBox="0 0 64 64" width="64" height="64">
+                  <rect x="18" y="23" width="5.5" height="18" rx="2.75" fill="var(--accent)" />
+                  <rect x="29.25" y="13" width="5.5" height="38" rx="2.75" fill="#FFFFFF" />
+                  <rect x="40.5" y="20" width="5.5" height="24" rx="2.75" fill="#38BDF8" />
+                </svg>
+              </div>
+              <span class="sat-node n1">Voice: "Hey Chatbot"</span>
+              <span class="sat-node n2">Spoken Guide</span>
+              <span class="sat-node n3">App Triggers</span>
             </div>
-            <p class="orb-caption" id="orbStatus">Tap the Floating Sound Orb to extract links &amp; insights</p>
+
+            <p class="orb-caption" id="orbStatus">Tap the Floating Orb to preview live screen observation</p>
             <div class="orb-result hidden" id="orbResult"></div>
             <div class="mini-chips">
-              <span class="chip">Offline Wake Word (&gt;0.5)</span>
+              <span class="chip">Corner-Docked &amp; Draggable</span>
               <span class="chip">Privacy Auto-Pause</span>
-              <span class="chip">HMAC + Keystore</span>
+              <span class="chip">Offline Network Guard</span>
             </div>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- Download Cards -->
-    <section class="section">
+    <!-- Gemini Antigravity Bento Showcase -->
+    <section id="bento" class="section">
       <div class="container">
-        <div class="section-head">
-          <h2>Choose Your Platform</h2>
-          <p>Install the native desktop tray app, the Android APK, or deploy the backend straight to Render.</p>
+        <div class="section-head editorial-head">
+          <span class="eyebrow">Architecture</span>
+          <h2>Built like a quiet co-pilot. Protected from the ground up.</h2>
+          <p>Lightweight native clients on Windows and Android backed by stateless Gemini inference and encrypted on-device storage.</p>
         </div>
-        <div class="cards-3">
-          <article class="card">
-            <div class="card-badge">Windows 10 / 11</div>
-            <h3>HeyChatbot.exe</h3>
-            <p>System tray co-pilot with offline openWakeWord, Screen Mentor privacy guard, SQLite + APScheduler T-1m meeting launcher, and Credential Manager vault.</p>
-            <ul class="spec-list">
-              <li>First-launch Auth Gate + Google Sign-In</li>
-              <li>Ctrl+Shift+M Emergency Privacy Kill Switch</li>
-              <li>Local Discussions + Charts Dashboard</li>
-            </ul>
-            <button class="btn btn-primary full-width" data-download="windows">Download Windows EXE</button>
+
+        <div class="bento-grid">
+          <article class="bento-card span-6 featured-tile">
+            <div class="tile-kicker">Always-On Circular Orb</div>
+            <h3>Drags anywhere. Guides through your speakers.</h3>
+            <p>Docked cleanly in your corner, hovering above any browser tab or app. Ask <em>"Hey Chatbot, guide me"</em> to observe the active screen in memory and hear step-by-step instructions aloud — or get an immediate spoken offline notice if your network drops.</p>
+            <div class="pill-strip">
+              <span>1024x576 RAM-only frames</span>
+              <span>Sensitive-window auto-pause</span>
+            </div>
           </article>
 
-          <article class="card">
-            <div class="card-badge">Android 8.0+</div>
-            <h3>HeyChatbot-Android.apk</h3>
-            <p>Jetpack Compose companion app with Lock-Screen Sleep Wakeup Alarms, Floating Overlay Sound Orb, MediaProjection screen grabber, and Keystore encryption.</p>
-            <ul class="spec-list">
-              <li>Exact Alarm + Doze Sleep Bypass</li>
-              <li>Custom Theme Colors &amp; Profile Photo</li>
-              <li>Google Sign-In &amp; System Permissions Mode</li>
-            </ul>
-            <button class="btn btn-secondary full-width" data-download="android">Download Android APK</button>
+          <article class="bento-card span-6">
+            <div class="tile-kicker">Dual Trigger Engine</div>
+            <h3>Continue with a Link — or trigger any Installed App.</h3>
+            <p>Creating an action pops up two native paths: validate and schedule any trusted HTTPS meeting/study link, or pick directly from the installed applications on your phone or Windows PC to launch, speak, or set a reminder alarm.</p>
+            <div class="pill-strip">
+              <span>Meet / Zoom / LeetCode</span>
+              <span>Installed Apps Discovery</span>
+            </div>
           </article>
 
-          <article class="card">
-            <div class="card-badge">Render Cloud</div>
-            <h3>FastAPI + WebSocket Server</h3>
-            <p>Serverless-free Render Web Service (<a href="https://dashboard.render.com/" target="_blank" rel="noopener">Render Blueprint</a>) powering auth, ephemeral Gemini Live token minting, and Gmail/Calendar sync.</p>
-            <ul class="spec-list">
-              <li>Endpoints: <code>/health</code>, <code>/auth/*</code>, <code>/ws</code></li>
-              <li>PBKDF2-SHA256 + HMAC Bearer Tokens</li>
-              <li>AWS SAM / Terraform preserved for future use</li>
-            </ul>
-            <a class="btn btn-outline full-width" href="#backend">Check Live Render Server</a>
+          <article class="bento-card span-4">
+            <div class="tile-kicker">Zero Server Logs</div>
+            <h3>Local Memory &amp; Staff Notes</h3>
+            <p>Conversations, staff instructions, and monitored deadlines save locally inside SQLite, JSON, and Markdown files on your device.</p>
+          </article>
+
+          <article class="bento-card span-4">
+            <div class="tile-kicker">Hardened Auth</div>
+            <h3>Zero Bypass Protection</h3>
+            <p>Rate-limited login, PBKDF2-SHA256 passwords, Google OAuth browser flow, and startup session verification keep outsiders locked out.</p>
+          </article>
+
+          <article class="bento-card span-4">
+            <div class="tile-kicker">Installers</div>
+            <h3>Windows &amp; Android Ready</h3>
+            <p>Automatic permissions requested once on app entry — zero exposed API keys or complex setup pages.</p>
+            <div class="card-cta-row">
+              <button class="btn btn-outline btn-sm" data-download="windows">Windows EXE</button>
+              <button class="btn btn-outline btn-sm" data-download="android">Android APK</button>
+            </div>
           </article>
         </div>
       </div>
     </section>
 
-    <!-- Interactive Studio Preview -->
+    <!-- Web Playground (Interactive Simulation & Live Backend) -->
     <section id="interactive" class="section alt-bg">
       <div class="container">
-        <div class="section-head">
-          <h2>Interactive Application Preview</h2>
-          <p>Try the login flow, local discussions with live SVG charts, and sleep-wake alarm simulator right here in your browser.</p>
+        <div class="section-head editorial-head">
+          <span class="eyebrow">Interactive Playground</span>
+          <h2>Test Local Analytics, Alarms &amp; Cloud Auth</h2>
+          <p>Explore how Hey Chatbot visualizes local browser storage, simulates Doze wakeup alarms, and connects to your Render auth server.</p>
         </div>
 
-        <div class="studio-tabs" role="tablist">
-          <button class="tab-btn active" data-tab="charts">Charts &amp; Local Discussions</button>
-          <button class="tab-btn" data-tab="alarms">Sleep-Wake Alarm Simulator</button>
-          <button class="tab-btn" data-tab="auth">Auth &amp; Profile Customizer</button>
-        </div>
+        <div class="studio-shell">
+          <div class="studio-tabs" role="tablist">
+            <button class="tab-btn active" data-tab="charts">Local Discussions &amp; Charts</button>
+            <button class="tab-btn" data-tab="alarms">Sleep-Wake Alarm</button>
+            <button class="tab-btn" data-tab="auth">Account &amp; Google Auth</button>
+          </div>
 
-        <!-- Tab 1: Charts & Local Discussions -->
-        <div class="tab-panel active" id="tab-charts">
-          <div class="studio-grid">
-            <div class="card">
-              <div class="kpi-row">
-                <div class="kpi"><span id="kpiDiscussions">3</span><small>Discussions</small></div>
-                <div class="kpi"><span id="kpiMessages">7</span><small>Messages</small></div>
-                <div class="kpi"><span id="kpiCategories">3</span><small>Active Categories</small></div>
+          <!-- Tab 1: Charts & Local Discussions -->
+          <div class="tab-panel active" id="tab-charts">
+            <div class="studio-grid">
+              <div class="card">
+                <div class="kpi-row">
+                  <div class="kpi"><span id="kpiDiscussions">3</span><small>Discussions</small></div>
+                  <div class="kpi"><span id="kpiMessages">7</span><small>Messages</small></div>
+                  <div class="kpi"><span id="kpiCategories">3</span><small>Categories</small></div>
+                </div>
+                <h4>7-Day Activity</h4>
+                <div class="chart-box" id="barChartBox"></div>
+                <h4>Category Breakdown</h4>
+                <div class="donut-row">
+                  <div id="donutChartBox"></div>
+                  <div id="donutLegend" class="legend"></div>
+                </div>
               </div>
-              <h4>7-Day Activity Chart</h4>
-              <div class="chart-box" id="barChartBox"></div>
-              <h4>Category Distribution</h4>
-              <div class="donut-row">
-                <div id="donutChartBox"></div>
-                <div id="donutLegend" class="legend"></div>
+
+              <div class="card">
+                <div class="alarm-head">
+                  <h4>Add Local Entry</h4>
+                  <span class="status-pill" id="dbSyncPill">Local Device Storage Active</span>
+                </div>
+                <form id="discussionForm" class="stack-form">
+                  <label>Title
+                    <input type="text" id="discTitle" placeholder="e.g., Staff OS Lab Schedule" required />
+                  </label>
+                  <label>Category
+                    <select id="discCategory">
+                      <option value="CODING_MENTOR">CODING_MENTOR</option>
+                      <option value="MEETING_INVITE">MEETING_INVITE</option>
+                      <option value="INTERNSHIP_URGENT">INTERNSHIP_URGENT</option>
+                      <option value="ACADEMIC">ACADEMIC</option>
+                      <option value="GENERAL">GENERAL</option>
+                    </select>
+                  </label>
+                  <label>Notes / Summary
+                    <textarea id="discNotes" rows="3" placeholder="Stored only in local browser storage..."></textarea>
+                  </label>
+                  <button type="submit" class="btn btn-primary btn-pill">Save Locally &amp; Update Charts</button>
+                </form>
+                <div id="discussionList" class="disc-list"></div>
               </div>
             </div>
+          </div>
 
-            <div class="card">
+          <!-- Tab 2: Sleep-Wake Alarm Simulator -->
+          <div class="tab-panel" id="tab-alarms">
+            <div class="card alarm-sim">
               <div class="alarm-head">
-                <h4>Add Discussion Entry</h4>
-                <span class="status-pill" id="dbSyncPill">Connecting to Render DB...</span>
+                <div>
+                  <h4>Phone Sleep / Doze Wakeup Simulator</h4>
+                  <p>Previews verified meeting link extraction and exact-alarm wakeup behavior.</p>
+                </div>
+                <span class="status-pill" id="alarmState">Standby</span>
               </div>
-              <form id="discussionForm" class="stack-form">
-                <label>Title
-                  <input type="text" id="discTitle" placeholder="e.g., Graph Algorithms Prep" required />
+              <div class="stack-form inline-fields">
+                <label>Verified Meeting URL
+                  <input type="url" id="alarmUrl" value="https://meet.google.com/abc-defg-hij" />
                 </label>
-                <label>Category
-                  <select id="discCategory">
-                    <option value="CODING_MENTOR">CODING_MENTOR</option>
-                    <option value="MEETING_INVITE">MEETING_INVITE</option>
-                    <option value="INTERNSHIP_URGENT">INTERNSHIP_URGENT</option>
-                    <option value="ACADEMIC">ACADEMIC</option>
-                    <option value="GENERAL">GENERAL</option>
+                <label>Active Profile
+                  <select id="alarmProfile">
+                    <option>Internship &amp; Placement</option>
+                    <option>Academic &amp; Exams</option>
+                    <option>Coding Practice</option>
                   </select>
                 </label>
-                <label>Summary / Notes
-                  <textarea id="discNotes" rows="3" placeholder="Key takeaways or meeting notes..."></textarea>
-                </label>
-                <button type="submit" class="btn btn-primary">Save &amp; Refresh Charts</button>
-              </form>
-              <div id="discussionList" class="disc-list"></div>
-            </div>
-          </div>
-        </div>
-
-        <!-- Tab 2: Sleep-Wake Alarm Simulator -->
-        <div class="tab-panel" id="tab-alarms">
-          <div class="card alarm-sim">
-            <div class="alarm-head">
-              <div>
-                <h4>Phone Sleep / Doze Wakeup Alarm Test</h4>
-                <p>Simulates Android <code>AlarmManager.setAlarmClock</code> waking the device from 1-minute sleep to launch a verified meeting link.</p>
               </div>
-              <span class="status-pill" id="alarmState">Standby</span>
+              <div class="alarm-actions">
+                <button class="btn btn-primary btn-pill" id="triggerAlarmBtn">Simulate 3s Wakeup Alarm</button>
+                <button class="btn btn-outline btn-pill hidden" id="dismissAlarmBtn">Dismiss Alarm</button>
+              </div>
+              <div class="alarm-banner hidden" id="alarmBanner"></div>
             </div>
-            <div class="stack-form inline-fields">
-              <label>Verified Meeting URL
-                <input type="url" id="alarmUrl" value="https://meet.google.com/abc-defg-hij" />
-              </label>
-              <label>Active Profile
-                <select id="alarmProfile">
-                  <option>Internship &amp; Placement</option>
-                  <option>Academic &amp; Exams</option>
-                  <option>Coding Practice</option>
-                </select>
-              </label>
-            </div>
-            <div class="alarm-actions">
-              <button class="btn btn-primary" id="triggerAlarmBtn">Simulate 3s Sleep-Wake Alarm</button>
-              <button class="btn btn-outline hidden" id="dismissAlarmBtn">Dismiss Alarm</button>
-            </div>
-            <div class="alarm-banner hidden" id="alarmBanner"></div>
           </div>
-        </div>
 
-        <!-- Tab 3: Auth & Profile Customizer -->
-        <div class="tab-panel" id="tab-auth">
-          <div class="studio-grid">
-            <div class="card">
-              <h4>Sign In / Create Account (Connected to Render DB)</h4>
-              <p class="muted" id="authSyncStatus">Calls <code>/auth/signup</code>, <code>/auth/login</code>, and <code>/auth/profile</code> on your Render backend database.</p>
-              <form id="authPreviewForm" class="stack-form">
-                <label>User ID
-                  <input type="text" id="authUserId" placeholder="yaswanth_demo" required />
-                </label>
-                <label>Email ID
-                  <input type="email" id="authEmail" placeholder="yaswanth@example.com" required />
-                </label>
-                <label>Password (min 8 chars for live DB signup/login)
-                  <input type="password" id="authPassword" placeholder="••••••••" />
-                </label>
-                <label>Display Name
-                  <input type="text" id="authDisplayName" placeholder="Yaswanth T" />
-                </label>
-                <div class="alarm-actions">
-                  <button type="submit" class="btn btn-primary" data-auth-action="signup">Create Account</button>
-                  <button type="button" class="btn btn-secondary" id="authLoginBtn">Sign In</button>
-                  <button type="button" class="btn btn-secondary" id="authGoogleBtn">G Continue with Google</button>
-                  <button type="button" class="btn btn-outline hidden" id="authSaveProfileBtn">Save Profile</button>
-                  <button type="button" class="btn btn-outline hidden" id="authLogoutBtn">Logout</button>
+          <!-- Tab 3: Auth & Profile Customizer -->
+          <div class="tab-panel" id="tab-auth">
+            <div class="studio-grid">
+              <div class="card">
+                <h4>Account Authentication</h4>
+                <p class="muted" id="authSyncStatus">Connects securely to <code>/auth/*</code> on your Render backend.</p>
+                <form id="authPreviewForm" class="stack-form">
+                  <label>User ID
+                    <input type="text" id="authUserId" placeholder="yaswanth_demo" required />
+                  </label>
+                  <label>Email ID
+                    <input type="email" id="authEmail" placeholder="yaswanth@example.com" required />
+                  </label>
+                  <label>Password (min 8 chars)
+                    <input type="password" id="authPassword" placeholder="••••••••" />
+                  </label>
+                  <label>Display Name
+                    <input type="text" id="authDisplayName" placeholder="Yaswanth T" />
+                  </label>
+                  <div class="alarm-actions">
+                    <button type="submit" class="btn btn-primary btn-pill" data-auth-action="signup">Create Account</button>
+                    <button type="button" class="btn btn-secondary btn-pill" id="authLoginBtn">Sign In</button>
+                    <button type="button" class="btn btn-outline btn-pill" id="authGoogleBtn">G Continue with Google</button>
+                    <button type="button" class="btn btn-outline btn-pill hidden" id="authSaveProfileBtn">Save Profile</button>
+                    <button type="button" class="btn btn-outline btn-pill hidden" id="authLogoutBtn">Logout</button>
+                  </div>
+                </form>
+              </div>
+              <div class="card profile-preview">
+                <div class="avatar-circle" id="previewAvatar">Y</div>
+                <h3 id="previewName">Guest Session</h3>
+                <p class="muted" id="previewMeta">Sign in with password or Google OAuth</p>
+                <div class="chip-row">
+                  <span class="chip">Accent: <code id="previewColorCode">#10B981</code></span>
+                  <span class="chip" id="previewDbChip">DB: Checking...</span>
                 </div>
-              </form>
-            </div>
-            <div class="card profile-preview">
-              <div class="avatar-circle" id="previewAvatar">Y</div>
-              <h3 id="previewName">Guest Session</h3>
-              <p class="muted" id="previewMeta">Sign in or create an account to persist to SQLite DB</p>
-              <div class="chip-row">
-                <span class="chip">Accent: <code id="previewColorCode">#10B981</code></span>
-                <span class="chip" id="previewDbChip">DB: Checking...</span>
               </div>
             </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Capabilities -->
-    <section id="features" class="section">
-      <div class="container">
-        <div class="section-head">
-          <h2>Built-In Security &amp; Automation</h2>
-          <p>Designed to protect user privacy, isolate shared AI secrets, and automate daily workflows.</p>
-        </div>
-        <div class="cards-3">
-          <div class="card">
-            <h4>Ephemeral Token Proxy</h4>
-            <p><code>GEMINI_API_KEY</code> stays strictly on your Render backend. Clients request single-use ephemeral tokens over WebSocket so the master key never leaves the server.</p>
-          </div>
-          <div class="card">
-            <h4>Trusted Domain Guardrails</h4>
-            <p>All meeting auto-launches and Floating Orb link extractions filter URLs through a strict HTTPS allowlist (<code>meet.google.com</code>, <code>zoom.us</code>, <code>teams.microsoft.com</code>).</p>
-          </div>
-          <div class="card">
-            <h4>OTP &amp; Screen Privacy</h4>
-            <p>Email triage redacts OTPs, passwords, and bank numbers before storage. Screen Mentor auto-pauses immediately on banking, password manager, or incognito windows.</p>
           </div>
         </div>
       </div>
     </section>
 
     <!-- Live Backend Status Checker -->
-    <section id="backend" class="section alt-bg">
+    <section id="backend" class="section">
       <div class="container">
         <div class="card backend-card">
-          <div>
-            <h2>Live Render Backend Connection Check</h2>
-            <p>Verify your Render deployment health (<code>GET /health</code>) and copy the endpoints for Android APK &amp; Windows EXE.</p>
+          <div class="alarm-head">
+            <div>
+              <span class="eyebrow">Live Diagnostics</span>
+              <h2>Render Cloud Health</h2>
+              <p>Inspect live deployment telemetry via <code>GET /health</code>.</p>
+            </div>
+            <button class="btn btn-primary btn-pill" id="checkBackendBtn">Verify /health</button>
           </div>
           <div class="backend-controls">
             <input type="url" id="backendUrlInput" placeholder="https://hey-chatbot-backend.onrender.com" />
-            <button class="btn btn-primary" id="checkBackendBtn">Verify /health</button>
           </div>
           <pre class="status-output" id="backendOutput">Click "Verify /health" to check the live server status.</pre>
         </div>
@@ -326,8 +336,8 @@
 
   <footer class="footer">
     <div class="container footer-inner">
-      <span>Hey Chatbot • Render Backend + Windows EXE + Android APK</span>
-      <span><a href="https://github.com/TalupulaYaswanth/Hey_Chatbot" target="_blank" rel="noopener">Repository</a></span>
+      <span>Hey Chatbot • Designed for Windows, Android &amp; Render Cloud</span>
+      <span><a href="https://github.com/TalupulaYaswanth/Hey_Chatbot" target="_blank" rel="noopener">View Source on GitHub</a></span>
     </div>
   </footer>
 
@@ -344,8 +354,8 @@
       </div>
       <p class="muted" id="modalProgressText">Connecting to release server...</p>
       <div class="modal-actions">
-        <a class="btn btn-primary" id="directDownloadLink" href="#" target="_blank" rel="noopener">Start Direct Download</a>
-        <a class="btn btn-outline" href="https://github.com/TalupulaYaswanth/Hey_Chatbot/actions" target="_blank" rel="noopener">View CI Builds</a>
+        <a class="btn btn-primary btn-pill" id="directDownloadLink" href="#" target="_blank" rel="noopener">Start Direct Download</a>
+        <a class="btn btn-outline btn-pill" href="https://github.com/TalupulaYaswanth/Hey_Chatbot/actions" target="_blank" rel="noopener">View CI Builds</a>
       </div>
       <div class="install-note" id="installNote"></div>
     </div>
