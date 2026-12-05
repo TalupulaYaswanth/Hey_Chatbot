@@ -93,6 +93,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -750,6 +751,14 @@ private fun AuthenticatedDrawerWorkspace(
     }
 
     var voiceCallRef by remember { mutableStateOf<VoiceCallManager?>(null) }
+    val latestPrefs by rememberUpdatedState(prefs)
+
+    fun isPureWakeQuery(raw: String): Boolean {
+        if (raw == VoiceCallManager.WAKE_ONLY_SIGNAL) return true
+        val norm = raw.lowercase().replace(Regex("[^a-z0-9\\s]"), " ").replace(Regex("\\s+"), " ").trim()
+        val customNorm = latestPrefs.customWakePhrase.lowercase().replace(Regex("[^a-z0-9\\s]"), " ").replace(Regex("\\s+"), " ").trim()
+        return norm == customNorm || norm == "hey chatbot" || norm == "hey chat bot"
+    }
 
     fun executeAssistantAction(act: AssistantAction) {
         when (act.type) {
@@ -790,8 +799,29 @@ private fun AuthenticatedDrawerWorkspace(
     }
 
     fun askServerAssistant(rawPrompt: String, speakResponse: Boolean = false) {
-        val prompt = rawPrompt.trim()
-        if (prompt.isBlank() || assistantBusy) return
+        val trimmed = rawPrompt.trim()
+        if (trimmed.isBlank() || assistantBusy) return
+        if (isPureWakeQuery(trimmed)) {
+            val displayPrompt = if (trimmed == VoiceCallManager.WAKE_ONLY_SIGNAL) latestPrefs.customWakePhrase else trimmed
+            val wakeReply = latestPrefs.customWakeReply.ifBlank { SecureVault.DEFAULT_WAKE_REPLY }
+            chatFeed.add(ChatEntry(isUser = true, text = displayPrompt))
+            chatFeed.add(
+                ChatEntry(
+                    isUser = false,
+                    text = wakeReply,
+                    actions = listOf(
+                        AssistantAction("save_discussion", "Save Note Locally", ""),
+                        AssistantAction("schedule_test_alarm", "Ring Wakeup Alarm (5s)", "5"),
+                        AssistantAction("start_orb", "Start Floating Sound Orb", ""),
+                    ),
+                )
+            )
+            if (speakResponse || voiceCallRef?.isCallActive == true) {
+                voiceCallRef?.speakReply(wakeReply)
+            }
+            return
+        }
+        val prompt = trimmed
         chatFeed.add(ChatEntry(isUser = true, text = prompt))
         assistantBusy = true
         scope.launch {
@@ -859,6 +889,7 @@ private fun AuthenticatedDrawerWorkspace(
                 selectedSection = 1
                 askServerAssistant(spoken, speakResponse = true)
             },
+            wakePhraseProvider = { latestPrefs.customWakePhrase },
         )
     }
     voiceCallRef = voiceCall
@@ -866,9 +897,21 @@ private fun AuthenticatedDrawerWorkspace(
         onDispose { voiceCall.destroy() }
     }
 
-    fun toggleVoiceCall() {
-        if (voiceCall.isCallActive) {
+    LaunchedEffect(micGranted, emergencyMuted, prefs.autoWakeListen) {
+        if (micGranted && !emergencyMuted && prefs.autoWakeListen && !voiceCall.isCallActive) {
+            voiceCall.startCall(wakeOnly = true)
+        } else if ((!prefs.autoWakeListen || emergencyMuted) && voiceCall.isCallActive && voiceCall.isWakeOnlyMode) {
             voiceCall.stopCall()
+        }
+    }
+
+    fun toggleVoiceCall() {
+        if (voiceCall.isCallActive && !voiceCall.isWakeOnlyMode) {
+            if (prefs.autoWakeListen && micGranted && !emergencyMuted) {
+                voiceCall.startCall(wakeOnly = true)
+            } else {
+                voiceCall.stopCall()
+            }
             return
         }
         if (emergencyMuted) {
@@ -879,7 +922,7 @@ private fun AuthenticatedDrawerWorkspace(
             pendingCallAfterMic = true
             return
         }
-        voiceCall.startCall()
+        voiceCall.startCall(wakeOnly = false)
     }
 
     val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -1180,10 +1223,11 @@ private fun AuthenticatedDrawerWorkspace(
 
                     1 -> AssistantTab(
                         primaryAccent = primaryAccent,
+                        wakePhrase = prefs.customWakePhrase,
                         chatFeed = chatFeed,
                         busy = assistantBusy,
                         callState = callState,
-                        isCalling = voiceCall.isCallActive,
+                        isCalling = voiceCall.isCallActive && !voiceCall.isWakeOnlyMode,
                         onToggleCall = {
                             if (!micGranted && !voiceCall.isCallActive) {
                                 pendingCallAfterMic = true
@@ -1192,7 +1236,8 @@ private fun AuthenticatedDrawerWorkspace(
                                 toggleVoiceCall()
                             }
                         },
-                        onSendPrompt = { q -> askServerAssistant(q, speakResponse = false) },
+                        onCustomizeWake = { selectedSection = 4 },
+                        onSendPrompt = { q -> askServerAssistant(q, speakResponse = true) },
                         onExecuteAction = ::executeAssistantAction,
                     )
 
@@ -1237,6 +1282,7 @@ private fun AuthenticatedDrawerWorkspace(
                         primaryAccent = primaryAccent,
                         authRepo = authRepo,
                         onPickAvatar = { avatarPickerLauncher.launch("image/*") },
+                        onTestWakeReply = { replyText -> voiceCallRef?.speakReply(replyText) },
                         onProfileSaved = { newSession, newPrefs ->
                             onPreferencesChanged(newPrefs)
                             onSessionUpdated(newSession)
@@ -1808,11 +1854,13 @@ private fun AddTriggerPopupDialog(
 @Composable
 private fun AssistantTab(
     primaryAccent: Color,
+    wakePhrase: String,
     chatFeed: List<ChatEntry>,
     busy: Boolean,
     callState: String,
     isCalling: Boolean,
     onToggleCall: () -> Unit,
+    onCustomizeWake: () -> Unit,
     onSendPrompt: (String) -> Unit,
     onExecuteAction: (AssistantAction) -> Unit,
 ) {
@@ -1829,7 +1877,7 @@ private fun AssistantTab(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text(
-                if (isCalling) "End Call HeyChatbot ($callState)" else "Call HeyChatbot (Speak & Hear Reply)",
+                if (isCalling) "End Call ($callState)" else "Call ($callState)",
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1837,7 +1885,7 @@ private fun AssistantTab(
         }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val quickCmds = listOf(
-                "Hey Chatbot",
+                wakePhrase.ifBlank { "Hey Chatbot" },
                 "Save staff note locally",
                 "Ring wakeup alarm",
                 "Open Google Meet",
@@ -1848,6 +1896,13 @@ private fun AssistantTab(
                     selected = false,
                     onClick = { onSendPrompt(cmd) },
                     label = { Text(cmd, maxLines = 1) },
+                )
+            }
+            item {
+                FilterChip(
+                    selected = false,
+                    onClick = onCustomizeWake,
+                    label = { Text("Customize Sentence", maxLines = 1) },
                 )
             }
         }
@@ -2043,6 +2098,7 @@ private fun ProfileCustomizeTab(
     primaryAccent: Color,
     authRepo: AuthRepository,
     onPickAvatar: () -> Unit,
+    onTestWakeReply: (String) -> Unit,
     onProfileSaved: (MobileUserSession, UserAlarmPreferences) -> Unit,
     onLoggedOut: () -> Unit,
 ) {
@@ -2050,6 +2106,9 @@ private fun ProfileCustomizeTab(
     var displayName by remember { mutableStateOf(session.displayName) }
     var activeProfile by remember { mutableStateOf(prefs.activeProfile) }
     var accentHex by remember { mutableStateOf(prefs.accentColorHex) }
+    var wakePhraseInput by remember { mutableStateOf(prefs.customWakePhrase) }
+    var wakeReplyInput by remember { mutableStateOf(prefs.customWakeReply) }
+    var autoWakeInput by remember { mutableStateOf(prefs.autoWakeListen) }
     var currentPw by remember { mutableStateOf("") }
     var newPw by remember { mutableStateOf("") }
     var message by remember { mutableStateOf<String?>(null) }
@@ -2173,6 +2232,74 @@ private fun ProfileCustomizeTab(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
             ) { Text("Save Profile & Theme Colors", fontWeight = FontWeight.Bold) }
+        }
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF0F172A)),
+                border = BorderStroke(1.dp, Color(0xFF263449)),
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Custom Hey Chatbot Wake & Sentence", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "Hands-free voice wake when app is open",
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                        )
+                        Switch(
+                            checked = autoWakeInput,
+                            onCheckedChange = { autoWakeInput = it },
+                        )
+                    }
+                    OutlinedTextField(
+                        value = wakePhraseInput,
+                        onValueChange = { wakePhraseInput = it },
+                        label = { Text("Wake Phrase (e.g. Hey Chatbot / Hey HR Bot)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = wakeReplyInput,
+                        onValueChange = { wakeReplyInput = it },
+                        label = { Text("Custom Spoken Reply Sentence") },
+                        minLines = 2,
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                onTestWakeReply(wakeReplyInput.trim().ifBlank { SecureVault.DEFAULT_WAKE_REPLY })
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
+                        ) { Text("Test Voice", maxLines = 1) }
+                        Button(
+                            onClick = {
+                                val updated = prefs.copy(
+                                    customWakePhrase = wakePhraseInput.trim().ifBlank { SecureVault.DEFAULT_WAKE_PHRASE },
+                                    customWakeReply = wakeReplyInput.trim().ifBlank { SecureVault.DEFAULT_WAKE_REPLY },
+                                    autoWakeListen = autoWakeInput,
+                                )
+                                onProfileSaved(session, updated)
+                                message = "Saved custom wake phrase '${updated.customWakePhrase}' & spoken reply."
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = primaryAccent),
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
+                        ) { Text("Save Sentence", maxLines = 1) }
+                    }
+                }
+            }
         }
         item {
             Card(

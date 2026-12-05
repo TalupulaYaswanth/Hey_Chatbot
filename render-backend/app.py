@@ -596,7 +596,12 @@ def _chat_payload(prompt: str, local_context: str = "") -> dict[str, Any]:
         source = f"fallback:{type(exc).__name__}"
         error_detail = redact_sensitive_text(str(exc))[:240]
         inferred = _infer_assistant_actions(prompt)
-        if any(a["type"] == "save_discussion" for a in inferred):
+        if "PERMISSION_DENIED" in error_detail or "aiplatform.googleapis.com" in error_detail:
+            reply = (
+                "Gemini API permission denied on Render: enable Vertex AI API "
+                "(aiplatform.googleapis.com) in Google Cloud Console or set an AI Studio GEMINI_API_KEY."
+            )
+        elif any(a["type"] == "save_discussion" for a in inferred):
             reply = "Got it! Triggered local storage on your device so your note and conversation stay saved locally."
         elif any(a["type"] == "schedule_test_alarm" for a in inferred):
             reply = "Scheduled your local wakeup alarm trigger and saved this interaction on your device."

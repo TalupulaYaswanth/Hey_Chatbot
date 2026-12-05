@@ -14,6 +14,9 @@ data class UserAlarmPreferences(
     val activeProfile: String = "Internship & Placement",
     val accentColorHex: String = "#10B981",
     val mailCalendarMode: String = "permissions",
+    val customWakePhrase: String = SecureVault.DEFAULT_WAKE_PHRASE,
+    val customWakeReply: String = SecureVault.DEFAULT_WAKE_REPLY,
+    val autoWakeListen: Boolean = true,
 )
 
 /**
@@ -60,6 +63,9 @@ class SecureVault(context: Context) {
             .putString(KEY_ACTIVE_PROFILE, preferences.activeProfile)
             .putString(KEY_ACCENT_COLOR_HEX, preferences.accentColorHex)
             .putString(KEY_MAIL_CALENDAR_MODE, preferences.mailCalendarMode)
+            .putString(KEY_WAKE_PHRASE, preferences.customWakePhrase.trim().ifBlank { DEFAULT_WAKE_PHRASE })
+            .putString(KEY_WAKE_REPLY, preferences.customWakeReply.trim().ifBlank { DEFAULT_WAKE_REPLY })
+            .putBoolean(KEY_AUTO_WAKE_LISTEN, preferences.autoWakeListen)
             .apply()
     }
 
@@ -74,6 +80,11 @@ class SecureVault(context: Context) {
             ?: "Internship & Placement",
         accentColorHex = prefs.getString(KEY_ACCENT_COLOR_HEX, "#10B981") ?: "#10B981",
         mailCalendarMode = prefs.getString(KEY_MAIL_CALENDAR_MODE, "permissions") ?: "permissions",
+        customWakePhrase = prefs.getString(KEY_WAKE_PHRASE, DEFAULT_WAKE_PHRASE)
+            ?.takeIf { it.isNotBlank() } ?: DEFAULT_WAKE_PHRASE,
+        customWakeReply = prefs.getString(KEY_WAKE_REPLY, DEFAULT_WAKE_REPLY)
+            ?.takeIf { it.isNotBlank() } ?: DEFAULT_WAKE_REPLY,
+        autoWakeListen = prefs.getBoolean(KEY_AUTO_WAKE_LISTEN, true),
     )
 
     fun savePersonalMailCalendarApiKey(apiKey: String) {
@@ -155,8 +166,14 @@ class SecureVault(context: Context) {
         prefs.edit().clear().apply()
     }
 
-    private companion object {
-        const val KEY_LAUNCH_PERMISSIONS_PROMPTED = "launch_permissions_prompted"
+    companion object {
+        const val DEFAULT_WAKE_PHRASE = "Hey Chatbot"
+        const val DEFAULT_WAKE_REPLY =
+            "Hey! I am Hey Chatbot, right here and listening. Ask me anything or say guide me."
+        private const val KEY_WAKE_PHRASE = "custom_wake_phrase"
+        private const val KEY_WAKE_REPLY = "custom_wake_reply"
+        private const val KEY_AUTO_WAKE_LISTEN = "auto_wake_listen"
+        private const val KEY_LAUNCH_PERMISSIONS_PROMPTED = "launch_permissions_prompted"
         const val DEFAULT_HTTP_API_URL = "https://hey-chatbot-backend.onrender.com"
         const val DEFAULT_WS_URL = "wss://hey-chatbot-backend.onrender.com/ws"
         const val KEY_WS_URL = "ws_url"

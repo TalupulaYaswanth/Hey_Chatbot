@@ -386,6 +386,7 @@ class FloatingAssistantService : Service() {
             onSpokenQuery = { spoken ->
                 handleAskServerAi(spoken, speakReply = true)
             },
+            wakePhraseProvider = { SecureVault(this).getPreferences().customWakePhrase },
         ).also { voiceCallManager = it }
     }
 
@@ -418,6 +419,15 @@ class FloatingAssistantService : Service() {
     }
 
     private fun handleAskServerAi(question: String, speakReply: Boolean = false) {
+        val currentPrefs = SecureVault(this).getPreferences()
+        val normQ = question.trim().lowercase().replace(Regex("[^a-z0-9\\s]"), " ").replace(Regex("\\s+"), " ").trim()
+        val normWake = currentPrefs.customWakePhrase.lowercase().replace(Regex("[^a-z0-9\\s]"), " ").replace(Regex("\\s+"), " ").trim()
+        if (question == VoiceCallManager.WAKE_ONLY_SIGNAL || (normWake.isNotBlank() && normQ == normWake) || normQ == "hey chatbot" || normQ == "hey chat bot") {
+            mainHandler.post {
+                speakStatus(currentPrefs.customWakeReply)
+            }
+            return
+        }
         if (!isDeviceOnline()) {
             speakStatus(ScreenGrabAnalyzer.OFFLINE_MESSAGE)
             return
