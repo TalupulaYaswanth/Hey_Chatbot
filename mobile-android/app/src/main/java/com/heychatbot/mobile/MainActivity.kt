@@ -817,7 +817,7 @@ private fun AuthenticatedDrawerWorkspace(
                 )
             )
             if (speakResponse || voiceCallRef?.isCallActive == true) {
-                voiceCallRef?.speakReply(wakeReply)
+                voiceCallRef?.speakReply(wakeReply, openSingleTurnAfterSpeak = true)
             }
             return
         }

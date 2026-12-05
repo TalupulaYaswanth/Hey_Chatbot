@@ -137,6 +137,24 @@ class TestWakeWordPrivacyGate(unittest.TestCase):
         self.assertTrue(gate.process_audio_frame(frame))
         self.assertIsNotNone(gate.read_outbound_chunk(timeout=0.01))
 
+    def test_single_turn_lifecycle_and_rms_vad(self) -> None:
+        import numpy as np
+        from voice.wake_word import TurnState, WakeWordGate, frame_rms_db
+
+        quiet = np.zeros(1280, dtype=np.int16)
+        loud = np.full(1280, 12000, dtype=np.int16)
+        self.assertLess(frame_rms_db(quiet), -60.0)
+        self.assertGreater(frame_rms_db(loud), -15.0)
+
+        gate = WakeWordGate(single_turn_timeout_seconds=0.05)
+        self.assertEqual(gate.turn_state, TurnState.KWS_STANDBY)
+        gate.open_gate()
+        self.assertEqual(gate.turn_state, TurnState.SINGLE_TURN_ACTIVE)
+        gate.finish_single_turn()
+        self.assertEqual(gate.turn_state, TurnState.KWS_STANDBY)
+        self.assertFalse(gate.is_egress_allowed)
+        self.assertEqual(len(gate._ring_buffer), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

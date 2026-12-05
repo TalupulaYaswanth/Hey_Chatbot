@@ -17,6 +17,7 @@ import json
 import re
 import sys
 import threading
+import time
 import tkinter as tk
 import webbrowser
 from pathlib import Path
@@ -38,7 +39,7 @@ from storage.triggers_store import AppTriggersStore, discover_installed_windows_
 from ui.branding import render_circular_avatar, render_logo_image  # noqa: E402
 from ui.charts import draw_bar_chart, draw_donut_chart  # noqa: E402
 from voice.wake_word import WakeWordGate  # noqa: E402
-from voice.windows_speech import listen_once_speech, speak_text_async  # noqa: E402
+from voice.windows_speech import listen_once_speech, listen_wake_phrase_offline, speak_text_async  # noqa: E402
 from watchers.screen_navigator import capture_screen_jpeg_b64  # noqa: E402
 
 BG_DARK = "#070B14"
@@ -308,6 +309,7 @@ class HeyChatbotDesktopStudio:
         self._active_page = "copilot"
         self._voice_busy = False
         self._chat_busy = False
+        self._wake_stop_event = threading.Event()
         self._chat_entries: list[dict[str, Any]] = []
         self.floating_bar = SiriGravityOverlay(
             parent=self.root,
@@ -321,6 +323,32 @@ class HeyChatbotDesktopStudio:
                 speak_reply=True,
             ),
         )
+        self._start_single_turn_wake_daemon()
+
+    def _start_single_turn_wake_daemon(self) -> None:
+        """Run offline Edge-KWS listener; opens strictly 1 command turn per wake phrase."""
+        if sys.platform != "win32":
+            return
+
+        def _loop() -> None:
+            while not self._wake_stop_event.is_set():
+                wake_cfg = self.auth_client.get_wake_settings()
+                if (
+                    self._active_profile is None
+                    or self.gate.is_emergency_muted
+                    or self._voice_busy
+                    or self._chat_busy
+                    or not wake_cfg.get("autoWakeListen", True)
+                ):
+                    time.sleep(0.5)
+                    continue
+                heard = listen_wake_phrase_offline(wake_cfg["wakePhrase"], timeout_seconds=4)
+                if heard and not self._wake_stop_event.is_set() and not self.gate.is_emergency_muted:
+                    self.gate.open_gate()
+                    self.root.after(0, lambda: self.trigger_voice_greeting_and_listen(from_wake=True))
+                    time.sleep(1.0)
+
+        threading.Thread(target=_loop, name="hey-chatbot-kws-standby", daemon=True).start()
 
     def guide_from_active_screen(self, question: str, speak_reply: bool = True) -> None:
         """Observe the active screen in RAM and speak step-by-step guidance (or offline warning)."""
@@ -369,23 +397,29 @@ class HeyChatbotDesktopStudio:
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def trigger_voice_greeting_and_listen(self) -> None:
-        """Respond when user invokes 'Hey Chatbot' / Talk on desktop and capture voice query."""
+    def trigger_voice_greeting_and_listen(self, from_wake: bool = False) -> None:
+        """Respond when user invokes 'Hey Chatbot' -> 1 single turn -> close back to KWS_STANDBY."""
         if self._active_profile is None or self._voice_busy:
             return
         self._voice_busy = True
-        self._active_page = "copilot"
-        self.bring_to_front()
-        speak_text_async("Hey! I'm listening.")
+        wake_cfg = self.auth_client.get_wake_settings()
+        if not from_wake:
+            self._active_page = "copilot"
+            self.bring_to_front()
+        self.gate.open_gate()
+        self.floating_bar.set_status_message("Listening (1 turn)...")
+        speak_text_async(wake_cfg["wakeReply"])
 
         def _worker() -> None:
             try:
-                spoken = listen_once_speech(timeout_seconds=7)
-                if not spoken:
-                    self.root.after(0, lambda: self._send_copilot_message("Hey Chatbot", speak_reply=True))
-                else:
+                spoken = listen_once_speech(timeout_seconds=8)
+                if spoken:
                     self.root.after(0, lambda s=spoken: self._send_copilot_message(s, speak_reply=True))
+                else:
+                    self.root.after(0, lambda: self.floating_bar.set_status_message("Say Hey Chatbot or tap Guide Me"))
             finally:
+                # Hey-Google style: immediately close active gate after single turn finishes
+                self.gate.finish_single_turn()
                 self._voice_busy = False
 
         threading.Thread(target=_worker, daemon=True).start()
@@ -1523,6 +1557,90 @@ class HeyChatbotDesktopStudio:
                     padx=14,
                     pady=8,
                 ).pack(anchor="e", pady=(6, 0))
+
+                wake_cfg = self.auth_client.get_wake_settings()
+                wake_card = tk.Frame(
+                    content,
+                    bg=CARD_BG,
+                    padx=18,
+                    pady=14,
+                    highlightbackground=BORDER_COLOR,
+                    highlightthickness=1,
+                )
+                wake_card.pack(fill="x", pady=(12, 0))
+                tk.Label(
+                    wake_card,
+                    text="Custom Hey Chatbot Wake & Single-Turn Mode",
+                    font=("Segoe UI", 12, "bold"),
+                    bg=CARD_BG,
+                    fg=FG_PRIMARY,
+                ).pack(anchor="w")
+                tk.Label(
+                    wake_card,
+                    text="Works like Hey Google: offline KWS Standby ignores 24/7 room audio and opens 1 active turn only when your wake phrase is spoken.",
+                    font=("Segoe UI", 8),
+                    bg=CARD_BG,
+                    fg=FG_MUTED,
+                    wraplength=680,
+                    justify="left",
+                ).pack(anchor="w", pady=(2, 8))
+
+                wake_phrase_v = tk.StringVar(value=wake_cfg["wakePhrase"])
+                wake_reply_v = tk.StringVar(value=wake_cfg["wakeReply"])
+                wake_auto_v = tk.BooleanVar(value=bool(wake_cfg.get("autoWakeListen", True)))
+
+                tk.Checkbutton(
+                    wake_card,
+                    text="Auto-listen offline in KWS Standby (single-turn wake only)",
+                    variable=wake_auto_v,
+                    bg=CARD_BG,
+                    fg=FG_PRIMARY,
+                    selectcolor=INPUT_BG,
+                ).pack(anchor="w", pady=(0, 6))
+
+                for lbl, var in [
+                    ("Wake Phrase (e.g. Hey Chatbot / Hey HR Bot):", wake_phrase_v),
+                    ("Custom Spoken Reply Sentence:", wake_reply_v),
+                ]:
+                    tk.Label(wake_card, text=lbl, bg=CARD_BG, fg=FG_MUTED, font=("Segoe UI", 8, "bold"), anchor="w").pack(
+                        fill="x", pady=(4, 1)
+                    )
+                    tk.Entry(wake_card, textvariable=var, bg=INPUT_BG, fg=FG_PRIMARY, relief="flat").pack(
+                        fill="x", ipady=4
+                    )
+
+                def _save_wake() -> None:
+                    saved = self.auth_client.save_wake_settings(
+                        wake_phrase_v.get(),
+                        wake_reply_v.get(),
+                        bool(wake_auto_v.get()),
+                    )
+                    messagebox.showinfo("Saved", f"Saved wake phrase '{saved['wakePhrase']}' in Single-Turn KWS mode.")
+
+                w_btns = tk.Frame(wake_card, bg=CARD_BG)
+                w_btns.pack(fill="x", pady=(8, 0))
+                tk.Button(
+                    w_btns,
+                    text="Test Spoken Reply",
+                    command=lambda: speak_text_async(wake_reply_v.get()),
+                    bg=INPUT_BG,
+                    fg=FG_PRIMARY,
+                    relief="flat",
+                    font=("Segoe UI", 9, "bold"),
+                    padx=12,
+                    pady=6,
+                ).pack(side="left")
+                tk.Button(
+                    w_btns,
+                    text="Save Wake Settings",
+                    command=_save_wake,
+                    bg=accent,
+                    fg="#05130D",
+                    relief="flat",
+                    font=("Segoe UI", 9, "bold"),
+                    padx=12,
+                    pady=6,
+                ).pack(side="right")
 
                 pw_card = tk.Frame(
                     content,

@@ -8,10 +8,14 @@ Zero microphone audio leaves this module unless either:
 
 from __future__ import annotations
 
+from collections import deque
+from dataclasses import dataclass, field
+from enum import Enum
 import logging
+import math
 import queue
 import threading
-from dataclasses import dataclass, field
+import time
 from typing import Any, Callable
 
 import numpy as np
@@ -25,6 +29,27 @@ SAMPLE_RATE_HZ = 16000
 CHANNELS = 1
 FRAME_SAMPLES = 1280  # 80 ms at 16 kHz (optimal for openWakeWord)
 WAKE_SCORE_THRESHOLD = 0.5
+DEFAULT_SINGLE_TURN_TIMEOUT_SECONDS = 10.0
+
+
+class TurnState(str, Enum):
+    """Hey-Google-style Single-Turn Voice Lifecycle State."""
+
+    KWS_STANDBY = "kws_standby"
+    SINGLE_TURN_ACTIVE = "single_turn_active"
+    RESPONDING = "responding"
+    PRIVACY_MUTED = "privacy_muted"
+
+
+def frame_rms_db(pcm_int16: np.ndarray) -> float:
+    """Compute acoustic RMS level (dBFS) for lightweight local Energy VAD."""
+    arr = np.asarray(pcm_int16, dtype=np.float64).reshape(-1)
+    if arr.size == 0:
+        return -96.0
+    rms = float(np.sqrt(np.mean(arr * arr)))
+    if rms <= 1e-6:
+        return -96.0
+    return 20.0 * math.log10(rms / 32768.0)
 
 
 @dataclass
@@ -34,10 +59,14 @@ class WakeWordGate:
     wakeword_models: list[str] | None = None
     score_threshold: float = WAKE_SCORE_THRESHOLD
     push_to_talk_hotkey: str = "ctrl+shift+space"
+    single_turn_timeout_seconds: float = DEFAULT_SINGLE_TURN_TIMEOUT_SECONDS
     on_wake_triggered: Callable[[str, float], None] | None = None
     _model: Any | None = field(default=None, init=False, repr=False)
     _stream: Any | None = field(default=None, init=False, repr=False)
     _hotkey_handle: Any | None = field(default=None, init=False, repr=False)
+    _turn_state: TurnState = field(default=TurnState.KWS_STANDBY, init=False, repr=False)
+    _turn_opened_at: float = field(default=0.0, init=False, repr=False)
+    _ring_buffer: deque[bytes] = field(default_factory=lambda: deque(maxlen=20), init=False, repr=False)
     _egress_allowed: threading.Event = field(default_factory=threading.Event, init=False, repr=False)
     _push_to_talk_active: threading.Event = field(default_factory=threading.Event, init=False, repr=False)
     _emergency_muted: threading.Event = field(default_factory=threading.Event, init=False, repr=False)
@@ -46,6 +75,12 @@ class WakeWordGate:
         init=False,
         repr=False,
     )
+
+    @property
+    def turn_state(self) -> TurnState:
+        if self._emergency_muted.is_set():
+            return TurnState.PRIVACY_MUTED
+        return self._turn_state
 
     @property
     def is_emergency_muted(self) -> bool:
@@ -77,18 +112,20 @@ class WakeWordGate:
             logger.warning("Push-to-talk ignored: Emergency Privacy Kill Switch is active.")
             return
         self._push_to_talk_active.set()
-        self._egress_allowed.set()
+        self.open_gate()
         logger.info("Push-to-talk activated; outbound audio gate opened.")
 
     def emergency_mute(self) -> None:
         """Engage Emergency Privacy Kill Switch: mute mic and purge queued audio."""
         self._emergency_muted.set()
         self.close_gate()
+        self._turn_state = TurnState.PRIVACY_MUTED
         logger.warning("Emergency Privacy Kill Switch engaged: microphone muted.")
 
     def clear_emergency_mute(self) -> None:
         """Disengage Emergency Privacy Kill Switch so local wake-word listening resumes."""
         self._emergency_muted.clear()
+        self._turn_state = TurnState.KWS_STANDBY
         logger.info("Emergency Privacy Kill Switch cleared.")
 
     def release_push_to_talk(self) -> None:
@@ -97,13 +134,34 @@ class WakeWordGate:
         self.close_gate()
 
     def open_gate(self) -> None:
-        """Allow subsequent microphone frames into the outbound queue."""
+        """Allow subsequent microphone frames into the outbound queue for one turn."""
+        self._turn_opened_at = time.monotonic()
+        self._turn_state = TurnState.SINGLE_TURN_ACTIVE
         self._egress_allowed.set()
 
+    def mark_turn_activity(self) -> None:
+        """Extend the active single-turn window while speech/tool response is ongoing."""
+        self._turn_opened_at = time.monotonic()
+
+    def is_single_turn_expired(self) -> bool:
+        """Return True when the active window exceeded single-turn Endpointer timeout."""
+        if not self.is_egress_allowed or self._push_to_talk_active.is_set():
+            return False
+        if self._turn_opened_at <= 0.0:
+            return False
+        return (time.monotonic() - self._turn_opened_at) > self.single_turn_timeout_seconds
+
+    def finish_single_turn(self) -> None:
+        """Close the active single-turn window and return cleanly to KWS_STANDBY."""
+        self.close_gate()
+
     def close_gate(self) -> None:
-        """Close outbound audio gate and flush any buffered PCM frames."""
+        """Close outbound audio gate and flush any buffered/ring-buffer PCM frames."""
         self._egress_allowed.clear()
         self._push_to_talk_active.clear()
+        self._turn_opened_at = 0.0
+        self._turn_state = TurnState.PRIVACY_MUTED if self._emergency_muted.is_set() else TurnState.KWS_STANDBY
+        self._ring_buffer.clear()
         while not self._outbound_queue.empty():
             try:
                 self._outbound_queue.get_nowait()
@@ -123,11 +181,12 @@ class WakeWordGate:
             return False
 
         if not self.is_egress_allowed:
+            self._ring_buffer.append(frame.tobytes())
             model = self._ensure_model()
             predictions = model.predict(frame)
             for wake_name, score in predictions.items():
                 if float(score) > self.score_threshold:
-                    self._egress_allowed.set()
+                    self.open_gate()
                     logger.info(
                         "Offline wake word detected (%s, score=%.3f > %.2f).",
                         wake_name,
@@ -143,6 +202,10 @@ class WakeWordGate:
 
         if not self.is_egress_allowed:
             # Hard privacy guarantee: discard pre-wake audio, zero egress.
+            return False
+
+        if self.is_single_turn_expired():
+            self.finish_single_turn()
             return False
 
         pcm_bytes = frame.tobytes()

@@ -37,9 +37,12 @@ from security.vault import (
 DEFAULT_RENDER_HTTP_URL = "https://hey-chatbot-backend.onrender.com"
 DEFAULT_RENDER_WS_URL = "wss://hey-chatbot-backend.onrender.com/ws"
 OFFLINE_GUIDE_MESSAGE = "Connect your network. I'm offline, so I am not able to tell you right now."
+DEFAULT_WAKE_PHRASE = "Hey Chatbot"
+DEFAULT_WAKE_REPLY = "Hey! I am Hey Chatbot, right here and listening. Tell me what you need."
 
 DESKTOP_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_AUTH_DB = DESKTOP_ROOT / "data" / "local_accounts.db"
+DEFAULT_WAKE_SETTINGS_FILE = DESKTOP_ROOT / "data" / "wake_settings.json"
 
 _RE_USER_ID = re.compile(r"^[a-zA-Z0-9_.-]{3,32}$")
 _RE_EMAIL = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
@@ -606,12 +609,48 @@ class AuthClient:
     def logout(self) -> None:
         self.vault.clear_session()
 
+    def get_wake_settings(self) -> dict[str, Any]:
+        """Return saved custom wake phrase, spoken reply, and single-turn hands-free toggle."""
+        defaults: dict[str, Any] = {
+            "wakePhrase": DEFAULT_WAKE_PHRASE,
+            "wakeReply": DEFAULT_WAKE_REPLY,
+            "autoWakeListen": True,
+        }
+        try:
+            if DEFAULT_WAKE_SETTINGS_FILE.is_file():
+                parsed = json.loads(DEFAULT_WAKE_SETTINGS_FILE.read_text(encoding="utf-8"))
+                if isinstance(parsed, dict):
+                    return {
+                        "wakePhrase": str(parsed.get("wakePhrase") or DEFAULT_WAKE_PHRASE).strip() or DEFAULT_WAKE_PHRASE,
+                        "wakeReply": str(parsed.get("wakeReply") or DEFAULT_WAKE_REPLY).strip() or DEFAULT_WAKE_REPLY,
+                        "autoWakeListen": bool(parsed.get("autoWakeListen", True)),
+                    }
+        except Exception:
+            pass
+        return defaults
+
+    def save_wake_settings(self, wake_phrase: str, wake_reply: str, auto_wake_listen: bool = True) -> dict[str, Any]:
+        payload = {
+            "wakePhrase": (wake_phrase or "").strip() or DEFAULT_WAKE_PHRASE,
+            "wakeReply": (wake_reply or "").strip() or DEFAULT_WAKE_REPLY,
+            "autoWakeListen": bool(auto_wake_listen),
+        }
+        DEFAULT_WAKE_SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        DEFAULT_WAKE_SETTINGS_FILE.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        return payload
+
     def ask_ai_chat(self, prompt: str, local_context: str = "") -> dict[str, Any]:
         """Stateless AI inference (never persists chat history on Render)."""
         clean_prompt = prompt.strip()
-        if re.fullmatch(r"(?i)^\s*(?:hi|hello|hey)?[\s,]*hey\s+chat\s*bot[!.,?\s]*$", clean_prompt):
+        wake_cfg = self.get_wake_settings()
+        norm_q = re.sub(r"\s+", " ", re.sub(r"[^a-z0-9\s]", " ", clean_prompt.lower())).strip()
+        norm_custom = re.sub(r"\s+", " ", re.sub(r"[^a-z0-9\s]", " ", wake_cfg["wakePhrase"].lower())).strip()
+        if (
+            re.fullmatch(r"(?i)^\s*(?:hi|hello|hey)?[\s,]*hey\s+chat\s*bot[!.,?\s]*$", clean_prompt)
+            or norm_q in {norm_custom, norm_custom.replace(" ", ""), "heychatbot"}
+        ):
             return {
-                "reply": "Hey! I'm Hey Chatbot, right here and listening. Ask me anything, give me staff notes or tasks to save locally, or set a wakeup alarm.",
+                "reply": wake_cfg["wakeReply"],
                 "actions": [
                     {"type": "save_discussion", "label": "Save Note Locally", "target": ""},
                     {"type": "schedule_test_alarm", "label": "Ring Wakeup Alarm (5s)", "target": "5"},
